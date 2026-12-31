@@ -246,12 +246,19 @@ func exerciseAgentImpactRevocation(t *testing.T, f *grantRouteFixture, want map[
 	const path = "/api/v1/agents/" + grantRouteAgentID + "/grants"
 	const unit = "grant-route-local.service"
 	const dependent = "grant-route-dependent.service"
+	// SQLite resource timestamps have fixed nanosecond precision even at
+	// whole seconds. Read through the same repository used by scope checks.
+	observed := now.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	for resource, node := range map[string]string{unit: grantRouteNodeID, dependent: grantRevokeNodeID} {
 		if _, err := f.store.Database().Writer().ExecContext(ctx, `INSERT INTO resources
 			(id, kind, node_id, display_name, visibility, provenance_source, provenance_observed_at, updated_at)
 			VALUES (?, 'systemd_unit', ?, ?, 'active', 'agent_discovery', ?, ?)`,
-			resource, node, resource, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			resource, node, resource, observed, observed); err != nil {
 			t.Fatal(err)
+		}
+		stored, err := f.store.Telemetry().GetResource(ctx, resource)
+		if err != nil || stored.NodeID == nil || *stored.NodeID != node {
+			t.Fatalf("read fixture resource %s on node %s: %v", resource, node, err)
 		}
 	}
 	if err := f.store.Agents().SetAgentCapabilities(ctx, grantRouteAgentID, []domain.AgentCapability{
