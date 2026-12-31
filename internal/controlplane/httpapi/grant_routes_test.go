@@ -55,6 +55,8 @@ type grantRouteAgentGrants struct {
 type grantRouteFixture struct {
 	server *httpapi.Server
 	owner  ownerHTTPState
+	store  *sqlitestore.Store
+	clock  *fakeClock
 }
 
 // TestGrantManagementRoutes drives the versioned grant management endpoints through the real
@@ -468,7 +470,7 @@ func newGrantRouteFixture(t *testing.T) *grantRouteFixture {
 	if err := store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
 		t.Fatalf("update agent: %v", err)
 	}
-	return &grantRouteFixture{server: handler, owner: owner}
+	return &grantRouteFixture{server: handler, owner: owner, store: store, clock: clock}
 }
 
 func decodeGrantUserScopes(t *testing.T, result httpResult) grantRouteUserScopes {
