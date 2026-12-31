@@ -58,6 +58,7 @@ type grantRouteFixture struct {
 	store  *sqlitestore.Store
 	clock  *fakeClock
 	probe  *grantRouteProbe
+	config sqlitestore.Config
 }
 
 // TestGrantManagementRoutes drives the versioned grant management endpoints through the real
@@ -381,34 +382,103 @@ func newGrantRouteFixture(t *testing.T) *grantRouteFixture {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
-	store, err := sqlitestore.New(ctx, sqlitestore.Config{
-		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
-		BackupDirectory:  filepath.Join(directory, "backups"),
-		RestoreWorkspace: filepath.Join(directory, "restore"),
+	f := &grantRouteFixture{
+		clock: &fakeClock{now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)},
+		config: sqlitestore.Config{
+			Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+			BackupDirectory:  filepath.Join(directory, "backups"),
+			RestoreWorkspace: filepath.Join(directory, "restore"),
+		},
+	}
+	t.Cleanup(func() {
+		if f.store != nil {
+			_ = f.store.Close()
+		}
 	})
+	f.openStore(t, true)
+	service := f.wireServices(t)
+	f.owner = setupOwnerHTTP(t, f.server, service, f.clock)
+	ownerContext, err := service.Authenticate(ctx, f.owner.sessionCookie, testOrigin)
+	if err != nil {
+		t.Fatalf("resolve owner session: %v", err)
+	}
+	now := f.clock.Now()
+	node, err := domain.NewNode(grantRouteNodeID, "grant-route-node", now)
+	if err != nil {
+		t.Fatalf("build node: %v", err)
+	}
+	if err := node.ApplyTrigger("enrollment_completed", now); err != nil {
+		t.Fatalf("activate node: %v", err)
+	}
+	if err := f.store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if err := f.store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: grantRouteUserID, Username: "grant-route-target", DisplayName: "Grant Route Target",
+		Status: persistence.UserStatusActive, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create target user: %v", err)
+	}
+	if err := f.store.Auth().SetRole(ctx, grantRouteUserID, domain.RoleViewer, ownerContext.User.ID, now); err != nil {
+		t.Fatalf("set target role: %v", err)
+	}
+	if err := f.store.Auth().SetScopes(ctx, grantRouteUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		t.Fatalf("set target scopes: %v", err)
+	}
+	identity, err := domain.NewAgentIdentity(grantRouteAgentID, grantRouteNodeID,
+		"fingerprint-grant-route", contract.AgentKeyAlgorithmMLDsaX65, now)
+	if err != nil {
+		t.Fatalf("build agent: %v", err)
+	}
+	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindInventory}}
+	if err := f.store.Agents().CreateAgentIdentity(ctx, *identity, ownerContext.User.ID); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", now); err != nil {
+		t.Fatalf("activate agent: %v", err)
+	}
+	if err := f.store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
+		t.Fatalf("update agent: %v", err)
+	}
+	return f
+}
+
+func (f *grantRouteFixture) openStore(t *testing.T, migrate bool) {
+	t.Helper()
+	store, err := sqlitestore.New(context.Background(), f.config)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
+	if migrate {
+		if _, err := store.Migrate(context.Background()); err != nil {
+			_ = store.Close()
+			t.Fatalf("migrate: %v", err)
+		}
 	}
-	clock := &fakeClock{now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)}
-	audit, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store, Clock: clock})
+	f.store = store
+}
+
+func (f *grantRouteFixture) wireServices(t *testing.T) *authsvc.Service {
+	t.Helper()
+	audit, err := controlplaneaudit.New(controlplaneaudit.Config{Store: f.store, Clock: f.clock})
 	if err != nil {
 		t.Fatalf("build audit service: %v", err)
 	}
 	probe := &grantRouteProbe{AuditTxRecorder: audit}
+	if f.probe != nil {
+		probe.published = f.probe.published
+		probe.observed = f.probe.observed
+	}
 	engine, err := tasks.New(tasks.Config{
-		Store: store, Clock: clock, AuditTx: probe, Tx: store, ReadTx: store,
+		Store: f.store, Clock: f.clock, AuditTx: probe, Tx: f.store, ReadTx: f.store,
 		Events: probe, Transitions: probe,
 	})
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
-	service, err := authsvc.New(store, authsvc.Config{
+	service, err := authsvc.New(f.store, authsvc.Config{
 		SessionPolicy:     domain.DefaultSessionPolicy(),
-		Clock:             clock,
+		Clock:             f.clock,
 		Hasher:            auth.PasswordHasher{Memory: 64, Time: 1, Threads: 1, KeyLen: 16, SaltLen: 8},
 		Logger:            slog.New(slog.DiscardHandler),
 		Audit:             audit,
@@ -418,7 +488,7 @@ func newGrantRouteFixture(t *testing.T) *grantRouteFixture {
 	if err != nil {
 		t.Fatalf("build auth service: %v", err)
 	}
-	agentService, err := agents.New(agents.Config{Store: store, Clock: clock, TaskRevoker: engine})
+	agentService, err := agents.New(agents.Config{Store: f.store, Clock: f.clock, TaskRevoker: engine})
 	if err != nil {
 		t.Fatalf("build agent service: %v", err)
 	}
@@ -426,54 +496,108 @@ func newGrantRouteFixture(t *testing.T) *grantRouteFixture {
 		PublicOrigin: testOrigin,
 		Logger:       slog.New(slog.DiscardHandler),
 		Agents:       agentService,
+		Denials:      service,
 	})
 	if err != nil {
 		t.Fatalf("build HTTP server: %v", err)
 	}
-	owner := setupOwnerHTTP(t, handler, service, clock)
-	ownerContext, err := service.Authenticate(ctx, owner.sessionCookie, testOrigin)
+	f.server, f.probe = handler, probe
+	return service
+}
+
+// restart closes the SQLite database and rebuilds every service over the same file.
+func (f *grantRouteFixture) restart(t *testing.T) {
+	t.Helper()
+	if err := f.store.Close(); err != nil {
+		t.Fatalf("close store for restart: %v", err)
+	}
+	f.store = nil
+	f.openStore(t, false)
+	f.wireServices(t)
+}
+
+func loginGrantRouteManager(t *testing.T, f *grantRouteFixture, username string) (string, ownerHTTPState) {
+	t.Helper()
+	ownerCookies := map[string]string{"fleetops_session": f.owner.sessionCookie}
+	created := doRequestWithKey(t, f.server, http.MethodPost, "/api/v1/users", generated.UserCreate{
+		Username: username, DisplayName: username, Role: generated.UserRoleOwner,
+		Scopes: []generated.ResourceScope{{ScopeType: generated.ScopeTypeInstance}},
+	}, ownerCookies, testOrigin, f.owner.csrf, "create-"+username)
+	if created.status != http.StatusCreated {
+		t.Fatalf("create manager %s = %d", username, created.status)
+	}
+	account := decodeResponse[generated.UserCreated](t, created)
+	if account.TemporaryPassword == nil || *account.TemporaryPassword == "" {
+		t.Fatalf("create manager %s returned no temporary credential", username)
+	}
+	login := doRequest(t, f.server, http.MethodPost, "/api/v1/auth/login", generated.LoginRequest{
+		Username: stringPointer(username), Password: *account.TemporaryPassword,
+	}, nil, testOrigin, "")
+	if login.status != http.StatusOK {
+		t.Fatalf("manager %s login = %d", username, login.status)
+	}
+	challenge := decodeResponse[generated.LoginResult](t, login)
+	if challenge.NextStep != generated.MFANextStepMFAEnroll || challenge.TOTPSecret == nil {
+		t.Fatalf("manager %s did not receive MFA enrollment", username)
+	}
+	mfaCookie := login.cookie("fleetops_mfa")
+	if mfaCookie == nil {
+		t.Fatalf("manager %s login returned no MFA cookie", username)
+	}
+	code, err := auth.TOTPCode(*challenge.TOTPSecret, auth.TOTPStep(f.clock.Now()))
 	if err != nil {
-		t.Fatalf("resolve owner session: %v", err)
+		t.Fatalf("manager %s TOTPCode: %v", username, err)
 	}
-	now := clock.Now()
-	node, err := domain.NewNode(grantRouteNodeID, "grant-route-node", now)
-	if err != nil {
-		t.Fatalf("build node: %v", err)
+	enrolled := doRequest(t, f.server, http.MethodPost, "/api/v1/auth/mfa/enroll/complete",
+		generated.MFAEnrollCompleteRequest{ChallengeID: challenge.ChallengeID, Code: code},
+		map[string]string{"fleetops_mfa": mfaCookie.Value}, testOrigin, "")
+	if enrolled.status != http.StatusOK {
+		t.Fatalf("manager %s enrollment = %d", username, enrolled.status)
 	}
-	if err := node.ApplyTrigger("enrollment_completed", now); err != nil {
-		t.Fatalf("activate node: %v", err)
+	sessionCookie := enrolled.cookie("fleetops_session")
+	if sessionCookie == nil {
+		t.Fatalf("manager %s enrollment returned no session cookie", username)
 	}
-	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
-		t.Fatalf("create node: %v", err)
+	enrollment := decodeResponse[generated.MFAEnrollCompleteResult](t, enrolled)
+	return string(account.User.ID), ownerHTTPState{
+		sessionCookie: sessionCookie.Value,
+		csrf:          enrollment.Session.CsrfToken,
 	}
-	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
-		ID: grantRouteUserID, Username: "grant-route-target", DisplayName: "Grant Route Target",
-		Status: persistence.UserStatusActive, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("create target user: %v", err)
+}
+
+func demoteGrantRouteManager(t *testing.T, f *grantRouteFixture, userID string) {
+	t.Helper()
+	viewer := generated.UserRoleViewer
+	result := doRequest(t, f.server, http.MethodPatch, "/api/v1/users/"+userID, generated.UserPatch{Role: &viewer},
+		map[string]string{"fleetops_session": f.owner.sessionCookie}, testOrigin, f.owner.csrf)
+	if result.status != http.StatusOK {
+		t.Fatalf("demote manager = %d: %s", result.status, result.body)
 	}
-	if err := store.Auth().SetRole(ctx, grantRouteUserID, domain.RoleViewer, ownerContext.User.ID, now); err != nil {
-		t.Fatalf("set target role: %v", err)
+	updated := decodeResponse[generated.User](t, result)
+	if string(updated.ID) != userID || updated.Role != generated.UserRoleViewer {
+		t.Fatalf("demoted manager = %+v, want viewer", updated)
 	}
-	if err := store.Auth().SetScopes(ctx, grantRouteUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
-		t.Fatalf("set target scopes: %v", err)
+}
+
+func grantTotalAudits(t *testing.T, f *grantRouteFixture) int {
+	t.Helper()
+	var count int
+	if err := f.store.Database().Reader().QueryRowContext(context.Background(),
+		`SELECT count(*) FROM audit_events`).Scan(&count); err != nil {
+		t.Fatal(err)
 	}
-	identity, err := domain.NewAgentIdentity(grantRouteAgentID, grantRouteNodeID,
-		"fingerprint-grant-route", contract.AgentKeyAlgorithmMLDsaX65, now)
-	if err != nil {
-		t.Fatalf("build agent: %v", err)
+	return count
+}
+
+func grantDenialAudits(t *testing.T, f *grantRouteFixture) int {
+	t.Helper()
+	var count int
+	if err := f.store.Database().Reader().QueryRowContext(context.Background(),
+		`SELECT count(*) FROM audit_events WHERE action = ? AND json_extract(detail, '$.reason') = ?`,
+		domain.AuditActionAuthorizationDenied, "http_403").Scan(&count); err != nil {
+		t.Fatal(err)
 	}
-	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindInventory}}
-	if err := store.Agents().CreateAgentIdentity(ctx, *identity, ownerContext.User.ID); err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
-	if err := identity.ApplyTrigger("enrollment_consumed", now); err != nil {
-		t.Fatalf("activate agent: %v", err)
-	}
-	if err := store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
-		t.Fatalf("update agent: %v", err)
-	}
-	return &grantRouteFixture{server: handler, owner: owner, store: store, clock: clock, probe: probe}
+	return count
 }
 
 func decodeGrantUserScopes(t *testing.T, result httpResult) grantRouteUserScopes {

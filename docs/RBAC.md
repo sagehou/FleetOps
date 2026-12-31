@@ -294,3 +294,17 @@ actor with expanded group scopes for each request, including retries.
   Repeating an archive with a fresh key while archived records the key without another event.
 - Group changes, retry records and audit events commit together. Events identify the actor,
   operation and target and omit names, descriptions and keys. No policy inheritance changes.
+
+### Management replay and running tasks (#290)
+
+`TestGrantRouteRevokesAcrossPages` reopens the same SQLite database and
+rebuilds the HTTP services before replaying each successful user and Agent
+change. After a different Owner demotes the manager, the same session and
+key must receive a fresh denial, with no receipt or additional task changes.
+
+The MCP integration case also removes only `systemd.unit.write` through
+the management route while the signed Agent holds a running lease. It checks
+that pending work is cancelled, the next checkpoint signals stop without
+renewal, and a signed stop acknowledgement completes cancellation. Explicit
+regrant leaves both tasks cancelled. This exercises the task protocol with
+a disposable Agent and does not enable production polling.

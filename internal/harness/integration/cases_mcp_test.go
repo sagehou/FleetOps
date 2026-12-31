@@ -569,6 +569,8 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(lostID != taskID, "response loss case reused the completed task")
 	exerciseLostTaskResponses(ctx, t, c, topo, agentID, lostPlan, lostFingerprint, lostID, agentKey)
 
+	exerciseGrantWithdrawal(ctx, c, topo, browser, agentID, agentKey, approveRestart)
+
 	_, _, heldID := approveRestart(52, "revoke")
 	c.Require(heldID != taskID && heldID != lostID, "revocation reused a completed task")
 	checkRevokedClaim := holdSignedTask(ctx, t, c, topo, browser, agentID, heldID, agentKey)
