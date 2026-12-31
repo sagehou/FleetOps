@@ -128,7 +128,11 @@ A human with `users.manage` may replace another active user's scopes inside both
 and current administrator ceilings. Only an Owner can manage an Admin or another Owner. An empty
 array clears scopes. Disable clears scopes and advances the revision. Re-enabling the account or
 retrying a prior request does not restore the old grants. Reads report stored scopes without
-expanding descendant groups. The public routes are pending contract review in #290.
+expanding descendant groups. Use `GET` and `PATCH /api/v1/users/{userId}/scopes`. A manager cannot
+replace their own scopes. Demotion, disable and scope changes must preserve an active
+Owner with instance scope. On account creation, supply `scopes` to restrict the new
+account in the creation transaction. Omission requests instance scope for compatibility.
+Explicit `[]` creates an account with no resource grants.
 
 ### Versioned Agent grants
 
@@ -142,7 +146,18 @@ from empty arrays. Each manager and Agent pair has a separate key namespace. An 
 retry returns the original stored snapshot without issuing grants again. Both the current
 scope and saved result must still be visible. A changed request conflicts, as does a new key
 with a stale version. A failed write rolls back its replay record, audit, revisions and task
-changes together. The public management contract remains under review in #290.
+changes together. Use `GET` and `PATCH /api/v1/agents/{agentId}/grants` with both
+`agents.read` and `agents.manage`. Send at least one of `permissions` and `scopes`.
+Omission preserves that set. An empty array clears it.
+
+Both endpoints accept browser sessions only. Read the stored version, then send it as
+`expected_version` with the CSRF header and a fresh `Idempotency-Key` on PATCH.
+Versions may advance by more than one. Reuse a key only to retry the same change.
+A replay sets `Idempotency-Replayed: true`. After a conflict, fetch the current grants
+and review the change before retrying. The existing idempotency store retains the
+receipt without a separate expiry for grants. Bodies use the server limit (64 KiB by
+default). At most 64 scopes may be supplied. Nulls, duplicate keys or entries,
+unknown fields, case variants and trailing data are rejected.
 
 ### Host writes
 
@@ -208,7 +223,7 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job requires all 34 named acceptance tests in
+Agent-route denial-audit wiring test. The job requires all 35 named acceptance tests in
 `make rbac-verify` to run and pass. The following checks cover ADR-0011.
 
 - `TestGrantOwnerDisabledBeforeWrite` checks that a concurrent disable leaves no grant or receipt.
@@ -238,11 +253,6 @@ appears as a PASS line in a second job.
   `POST /api/v1/agents/{agentId}/capabilities` route for an explicit
   `docker_lifecycle`/`systemd_lifecycle` grant. It checks the caller's and owning user's permission
   ceilings and audits `rbac.agent.grants_changed`; it never grants a capability by enrollment.
-- **No REST route for per-account scope assignment or Agent grants.** The baseline requires both,
-  but the current `UserCreate`/`UserPatch` and `AgentCapabilities` shapes do not carry them. The
-  service methods exist so the contract extension only has to map fields. In particular, a
-  re-enabled account has no resource scope until an administrator can call the scope-assignment
-  extension; the service deliberately refuses to restore the previous scope automatically.
 - **Resource scopes do not yet resolve to nodes.** Issue #40 owns the relationship graph. Until
   then a `resource` scope grants no node visibility rather than guessing a mapping.
 - **Global collection policy remains instance-scoped.** A scoped administrator can operate nodes in

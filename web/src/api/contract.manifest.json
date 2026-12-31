@@ -2314,6 +2314,7 @@
       "tag": "users",
       "deprecated": false,
       "problem_statuses": [
+        "400",
         "401",
         "403",
         "409",
@@ -2436,6 +2437,20 @@
       "problem_statuses": [
         "401",
         "403",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getAgentGrants",
+      "method": "GET",
+      "path": "/api/v1/agents/{agentId}/grants",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
         "500"
       ]
     },
@@ -2666,6 +2681,20 @@
         "401",
         "403",
         "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getUserScopes",
+      "method": "GET",
+      "path": "/api/v1/users/{userId}/scopes",
+      "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
         "500"
       ]
     },
@@ -3045,6 +3074,38 @@
         "403",
         "422",
         "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "replaceAgentGrants",
+      "method": "PATCH",
+      "path": "/api/v1/agents/{agentId}/grants",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "replaceUserScopes",
+      "method": "PATCH",
+      "path": "/api/v1/users/{userId}/scopes",
+      "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
         "500"
       ]
     },

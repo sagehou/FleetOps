@@ -869,8 +869,11 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	viewerPassword := strings.Join([]string{"Viewer", "Scoped", "Credential", "2026"}, "")
 	viewerName := "rbac-viewer"
 	viewerCreateStart := time.Now()
+	viewerNode := string(node.ID)
+	viewerScopes := []generated.ResourceScope{{ScopeType: generated.ScopeTypeNode, ScopeID: &viewerNode}}
 	status, raw, err = browser.do(ctx, "POST", "/api/v1/users", generated.UserCreate{
 		Username:          viewerName,
+		Scopes:            viewerScopes,
 		DisplayName:       "RBAC Viewer",
 		Role:              generated.UserRoleViewer,
 		TemporaryPassword: &viewerPassword,
@@ -889,27 +892,35 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if viewerID == "" {
 		fail("the scoped viewer has no user id")
 	}
-	// The public create contract defaults to instance scope and has no scope field. The
-	// fixture narrows the account directly, then the real binary re-reads the row on every
-	// request; the assertions below observe only the product's authorization decision.
-	if _, err := controlPlaneProbe.db.ExecContext(ctx,
-		`DELETE FROM user_scopes WHERE user_id = ?`, viewerID); err != nil {
-		fail("clear the viewer's default scope: %v", err)
+	scopePath := "/api/v1/users/" + viewerID + "/scopes"
+	status, raw, err = browser.do(ctx, "GET", scopePath, nil, "")
+	var initialScope generated.UserScopes
+	if err != nil || status != 200 || !decodeAcceptance(c, raw, &initialScope, "initial viewer scopes") ||
+		string(initialScope.UserID) != viewerID || initialScope.Version < 1 || len(initialScope.Scopes) != 1 ||
+		initialScope.Scopes[0].ScopeType != generated.ScopeTypeNode || initialScope.Scopes[0].ScopeID == nil ||
+		*initialScope.Scopes[0].ScopeID != viewerNode {
+		fail("viewer must start with only the enrolled node: status=%d err=%v", status, err)
 	}
-	if _, err := controlPlaneProbe.db.ExecContext(ctx,
-		`INSERT INTO user_scopes (user_id, scope_type, scope_id) VALUES (?, 'node', ?)`,
-		viewerID, string(node.ID)); err != nil {
-		fail("scope the viewer to the enrolled node: %v", err)
+	revision := initialScope.Version
+	for i, scopes := range [][]generated.ResourceScope{{}, viewerScopes} {
+		status, raw, err = browser.do(ctx, "PATCH", scopePath, generated.UserScopesPatch{
+			ExpectedVersion: revision, Scopes: scopes,
+		}, fmt.Sprintf("acceptance-viewer-scope-%d", i))
+		var changed generated.UserScopes
+		if err != nil || status != 200 || !decodeAcceptance(c, raw, &changed, "replace viewer scopes") ||
+			changed.Version <= revision || changed.Scopes == nil || len(changed.Scopes) != len(scopes) {
+			fail("replace viewer scopes: status=%d err=%v", status, err)
+		}
+		revision = changed.Version
 	}
 	viewerScopeRows, err := controlPlaneProbe.scalarInt(ctx,
 		`SELECT COUNT(*) FROM user_scopes WHERE user_id = ? AND scope_type = 'node' AND scope_id = ?`,
-		viewerID, string(node.ID))
+		viewerID, viewerNode)
 	if err != nil || viewerScopeRows != 1 {
 		fail("viewer scope rows = %d, err=%v, want exactly the enrolled node", viewerScopeRows, err)
 	}
-	rbacSection.step("created a viewer account and narrowed its stored scope to the enrolled node",
-		"user="+viewerID+" scope=node/"+string(node.ID)+
-			" (the public create contract has no scope field; the fixture narrows the stored scope)", viewerCreateStart)
+	rbacSection.step("created a node-scoped viewer, cleared and restored its scope over REST",
+		"user="+viewerID+" scope=node/"+viewerNode, viewerCreateStart)
 
 	viewerLoginStart := time.Now()
 	viewerBrowser, browserErr := newAcceptanceBrowser(cpURL)
@@ -1100,7 +1111,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	rbacSection.assertion("The instance-scoped owner read the enrolled and outsider nodes over REST.")
 	rbacSection.assertion("The viewer scoped to one node read that node and was refused the other on REST, MCP tools/call and MCP resources/read.")
 	rbacSection.assertion("The refusals are durable authz.denied audit events on both the rest and mcp transports.")
-	rbacSection.assertion("The user create contract has no scope field, so the fixture narrowed the stored scope directly; every decision above was made by the real Control Plane after it re-read that scope.")
+	rbacSection.assertion("The public API created a restricted account and replaced its scope twice using the returned revisions.")
 	rbacSection.finish()
 	c.Step("rbac-scoped-accounts: PASS in %s (viewer=%s, outsider=%s)",
 		rbacSection.Duration.Round(time.Millisecond), viewerID, outsiderNode.ID)

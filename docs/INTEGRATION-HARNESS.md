@@ -111,10 +111,9 @@ SQLite databases, the mock Gotify endpoint and a temporary data root:
      nonce is refused on replay, and revoking the Agent refuses the next signed request.
    - `rbac-scoped-accounts` (#31): an instance-scoped owner reads both nodes while a viewer
      scoped to one node is refused the other over REST, MCP `tools/call` and MCP
-     `resources/read`; each refusal must leave an `authz.denied` audit event. The public
-     user-create contract has no scope field, so the case narrows the stored viewer scope
-     directly; every authorization decision afterwards is made by the real binary after it
-     re-reads that scope.
+     `resources/read`; each refusal must leave an `authz.denied` audit event. The case creates
+     the viewer with one node, reads its stored scope and uses two versioned REST writes
+     to clear and restore it before login.
    - `mcp-2026-transport` (#34): a real HTTP client runs `server/discover`, `tools/list`,
      `tools/call`, `resources/list`, `resources/read` and a `subscriptions/listen` stream
      with an acknowledgement and keep-alive.

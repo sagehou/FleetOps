@@ -356,6 +356,14 @@ func TestHTTPCSRFOriginIdempotencyAndAuthz(t *testing.T) {
 	if viewerCookie == nil {
 		t.Fatal("viewer enrollment did not set a session")
 	}
+	viewerCookies := map[string]string{"fleetops_session": viewerCookie.Value}
+	scopePath := "/api/v1/users/" + string(createdUser.User.ID) + "/scopes"
+	read := doRequest(t, server, http.MethodGet, scopePath, nil, viewerCookies, testOrigin, "")
+	assertGrantProblem(t, read, http.StatusForbidden, app.AuthCodePermissionDenied)
+	write := doRequestWithKey(t, server, http.MethodPatch, scopePath, generated.UserScopesPatch{
+		ExpectedVersion: 1, Scopes: []generated.ResourceScope{},
+	}, viewerCookies, testOrigin, enrollment.Session.CsrfToken, "viewer-scope-edit")
+	assertGrantProblem(t, write, http.StatusForbidden, app.AuthCodePermissionDenied)
 	denied := doRequestWithKey(t, server, http.MethodPost, "/api/v1/users",
 		generated.UserCreate{Username: "forbidden", DisplayName: "Forbidden", Role: generated.UserRoleViewer},
 		map[string]string{"fleetops_session": viewerCookie.Value}, testOrigin, enrollment.Session.CsrfToken, "viewer-create")

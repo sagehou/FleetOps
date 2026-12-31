@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -441,6 +442,35 @@ func TestMCPProductTransport(t *testing.T) {
 	status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/capabilities", grant, "")
 	c.Require(err == nil && status == http.StatusOK,
 		"granting systemd_lifecycle returned status=%d err=%v (body %s)", status, err, problemText(raw))
+
+	// The disposable Agent receives one explicit write permission through
+	// the management API. A lifecycle capability alone must never add it.
+	grantPath := "/api/v1/agents/" + agentID + "/grants"
+	status, raw, err = browser.do(ctx, http.MethodGet, grantPath, nil, "")
+	c.Require(err == nil && status == http.StatusOK, "read stored Agent grants: status=%d err=%v", status, err)
+	var beforeGrant generated.AgentGrants
+	c.NoError(json.Unmarshal(raw, &beforeGrant), "decode enrollment grants")
+	c.Require(string(beforeGrant.AgentID) == agentID && beforeGrant.PermissionsExplicit && beforeGrant.Version > 0,
+		"missing enrollment permission snapshot")
+	for _, name := range beforeGrant.Permissions {
+		c.Require(!domain.IsHostWritePermission(domain.Permission(name)), "capability granted a host write")
+	}
+	unitWrite := string(domain.PermissionSystemdUnitWrite)
+	grantNode := string(node.ID)
+	change := generated.AgentGrantsPatch{
+		ExpectedVersion: beforeGrant.Version,
+		Permissions:     append(slices.Clone(beforeGrant.Permissions), unitWrite),
+		Scopes:          []generated.ResourceScope{{ScopeType: generated.ScopeTypeNode, ScopeID: &grantNode}},
+	}
+	status, raw, err = browser.do(ctx, http.MethodPatch, grantPath, change, "mcp-agent-unit-write")
+	c.Require(err == nil && status == http.StatusOK, "grant unit writes: status=%d err=%v", status, err)
+	var afterGrant generated.AgentGrants
+	c.NoError(json.Unmarshal(raw, &afterGrant), "decode explicit unit grant")
+	c.Require(afterGrant.Version > beforeGrant.Version && afterGrant.PermissionsExplicit && afterGrant.ScopesExplicit &&
+		slices.Contains(afterGrant.Permissions, unitWrite) && len(afterGrant.Scopes) == 1 &&
+		afterGrant.Scopes[0].ScopeType == generated.ScopeTypeNode && afterGrant.Scopes[0].ScopeID != nil &&
+		*afterGrant.Scopes[0].ScopeID == grantNode, "unit grant was not bound to the enrolled node")
+	c.Step("verified capability-only enrollment had no host writes, then granted systemd.unit.write on the enrolled node")
 
 	approveRestart := func(id int, suffix string) (string, string, string) {
 		planCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, id, "tools/call", map[string]any{
