@@ -98,6 +98,9 @@ func TestGrantManagementRoutes(t *testing.T) {
 				assertGrantProblem(t, result, http.StatusUnprocessableEntity, app.AuthCodeValidationFailed)
 			})
 		}
+		crossSite := doRequestWithKey(t, f.server, http.MethodPatch, path, json.RawMessage(validBody),
+			cookies, "https://other.test", f.owner.csrf, "wrong-origin")
+		assertGrantProblem(t, crossSite, http.StatusForbidden, app.AuthCodePermissionDenied)
 		noCSRF := doRequest(t, f.server, http.MethodPatch, path, json.RawMessage(validBody),
 			cookies, testOrigin, "")
 		assertGrantProblem(t, noCSRF, http.StatusForbidden, app.AuthCodePermissionDenied)
