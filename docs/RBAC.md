@@ -226,9 +226,12 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job requires all 36 named acceptance tests in
+Agent-route denial-audit wiring test. The job requires all 37 named acceptance tests in
 `make rbac-verify` to run and pass. The following checks cover ADR-0011.
 
+- `TestGrantRouteRevokesAcrossPages` verifies mixed-scope denial, 201 user and 201 Agent task cancellations,
+  frozen dependencies, second-page audit rollback, post-commit notifications, unaffected work
+  from a second account and replay through the administrator HTTP route.
 - `TestAgentGroupScopeExpandsDescendantGroups` covers nested groups, sibling isolation,
   the unexpanded snapshot, owner scope reduction and explicit clearing.
 - `TestGrantOwnerDisabledBeforeWrite` checks that a concurrent disable leaves no grant or receipt.
@@ -268,6 +271,10 @@ appears as a PASS line in a second job.
   requests a cooperative stop. A recorded request still needs confirmation at a
   safe checkpoint. #289 tracks remaining dispatch checks, #290 scope replacement
   and #291 the complete authorization chain.
+  For plans with frozen graph dependencies, grant the Agent both `resources.read`
+  and `graph.read` explicitly within its owner's ceiling. A lifecycle capability
+  alone does not confer graph access. Missing access prevents a claim or renewal.
+  Existing snapshots are never widened automatically.
 
 ## Node group application service (#245)
 

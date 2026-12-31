@@ -65,6 +65,10 @@ func checkSubmission(ctx context.Context, repos persistence.Repositories, actor 
 	if actor.Principal.Kind == contract.PrincipalKindAgent && !actor.SameAgentGrants(current) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the submitting Agent's grants changed")
 	}
+	scope, err := frozenScope(ctx, repos, plan.Impact)
+	if err != nil {
+		return err
+	}
 	for _, caller := range []app.Actor{actor, current} {
 		if err := requireOperate(caller); err != nil {
 			return err
@@ -77,7 +81,7 @@ func checkSubmission(ctx context.Context, repos persistence.Repositories, actor 
 				return app.NewAuthError(app.AuthCodePermissionDenied, "the plan requires an operation grant")
 			}
 		}
-		if !coversTargets(ctx, repos, caller, plan.Targets) {
+		if !scope.allows(ctx, repos, caller, plan.Targets) {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the plan exceeds the submitter's scope")
 		}
 	}
@@ -123,8 +127,12 @@ func checkTaskPrincipals(ctx context.Context, repos persistence.Repositories, ta
 	if !holdsStepPermissions(creator, task) || !holdsStepPermissions(executor, task) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the task requires an operation grant")
 	}
-	if len(task.Targets) == 0 || !coversTargets(ctx, repos, creator, task.Targets) ||
-		!coversTargets(ctx, repos, executor, task.Targets) {
+	scope, err := taskImpactScope(ctx, repos, task)
+	if err != nil {
+		return err
+	}
+	if len(task.Targets) == 0 || !scope.allows(ctx, repos, creator, task.Targets) ||
+		!scope.allows(ctx, repos, executor, task.Targets) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the task exceeds current scope")
 	}
 	return nil

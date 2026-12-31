@@ -80,7 +80,8 @@ unauthorized snapshot.
 ## Execution precheck
 
 `SubmitTask` requires the caller's current `tasks.operate` permission and scope for every
-stored target, including on retries. It then checks any supplied fingerprint. An authorized
+stored target, including on retries. Frozen dependencies also require `graph.read` and
+`resources.read` for the full path and both endpoints of blocked relationships. It then checks any supplied fingerprint. An authorized
 retry of a bound plan returns the original task in its current state with
 `Idempotency-Replayed: true`, even after cancellation. A denied retry returns no task.
 For a new binding the service re-derives:

@@ -194,7 +194,8 @@ type is removed and no row changes meaning.
 
 Read-back is service-only: `app.PackageService.GetPackageUpdates` applies the human
 `resources.read` permission and node scope, and `CreateUpgradePlan` applies `plans.create` plus the
-node scope. The frozen contract publishes no package route, so no competing REST path is invented;
+node scope. A nonempty frozen resource snapshot requires `resources.read`; graph dependencies
+also require `graph.read` and scope over all endpoints. The frozen contract publishes no package route, so no competing REST path is invented;
 when #3/#35 publish one, the handler is a thin adapter over these methods. The Control Plane
 constructs this service at startup and injects it into `app.Services` in
 `cmd/fleetops-controlplane/main.go`, so a future adapter receives the production bundle rather
