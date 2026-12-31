@@ -383,7 +383,7 @@ func newGrantRouteFixture(t *testing.T) *grantRouteFixture {
 	ctx := context.Background()
 	directory := t.TempDir()
 	f := &grantRouteFixture{
-		clock:  &fakeClock{now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)},
+		clock: &fakeClock{now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)},
 		config: sqlitestore.Config{
 			Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
 			BackupDirectory:  filepath.Join(directory, "backups"),
