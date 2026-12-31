@@ -208,6 +208,32 @@ The authoritative audit chain remains the Control Plane's (#33). The task transi
 there, and the helper journal joins on `task_id`, `request_id`, `plan_fingerprint` and
 `plan_binding_digest`.
 
+### Signed invocation replay across Linux restarts (#291)
+
+The production file journal reserves each host invocation in a private
+`audit.jsonl.replay` directory next to the configured journal. Keep this
+directory on the same local persistent volume, owned by the helper (0700).
+Do not rotate, remove or restore it separately. A marker contains only the
+nonce digest and the last valid instant including clock tolerance. Directory
+locking serializes overlapping helpers. The helper syncs the marker and
+directory before the accepted audit and rechecks validity before execution.
+A crash can consume a nonce without executing the operation. If the operation
+may have started, reconcile the outcome before taking any further action.
+
+The directory holds at most 8192 markers. Each admission prunes expired
+entries. Full, malformed or unavailable replay state prevents execution.
+Journal rotation leaves markers intact. During the first upgrade or a loss
+of replay state, stop senders and wait out the maximum signed validity plus
+both clock tolerances before accepting requests again. Use a reliable UTC
+clock. The in-memory test sink has no restart guarantee.
+
+This protects the same signed invocation. An Agent can sign another request
+with a fresh nonce. The separately approved short-lived, one-use Control
+Plane permission must also bind the logical operation before #169 can start
+production polling. Revocation committed first must deny confirmation. An
+already issued permission has a bounded start window for one operation.
+An unknown outcome requires manual reconciliation.
+
 ## Relationship to the Agent
 
 The Agent's controlled-operation executor (#21) calls a lifecycle adapter. With a helper

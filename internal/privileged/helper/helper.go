@@ -590,6 +590,15 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 			ReasonCode: protocol.ReasonBusy, Detail: "the helper is busy; nothing was executed"}
 	}
 
+	if journal, ok := s.audit.(*Journal); ok {
+		if err := journal.reserveInvocation(record.NonceDigest, request.ExpiresAtTime(), s.now()); err != nil {
+			if errors.Is(err, protocol.ErrBusy) {
+				return s.refuse(record, err, protocol.StatusFailed)
+			}
+			return s.refuse(record, err, protocol.StatusDenied)
+		}
+	}
+
 	// Record the accepted decision before the host call. An operation the helper cannot record
 	// is refused: no privileged side effect may happen without a durable trace.
 	accepted := *record
@@ -609,6 +618,10 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 		record.AfterSHA256 = request.Dropin.Revision
 	}
 	started := s.now()
+	// Observation and durable writes may have exhausted the signed window.
+	if err := request.Validate(started); err != nil {
+		return s.refuse(record, err, protocol.StatusDenied)
+	}
 	executeCtx, cancelExecute := context.WithTimeout(parent, s.config.OperationTimeout)
 	var result protocol.DropinResult
 	if request.Operation == domain.OperationSystemdDropinApply {
