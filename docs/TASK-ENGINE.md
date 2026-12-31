@@ -117,7 +117,18 @@ the writer. A retry must still cover the plan before it can return the bound
 task. Claims, repeated claims and progress check the creator's current
 `tasks.operate` permission. Both the creator and the executing Agent must
 cover all task targets. A single matching node only selects a candidate.
-These checks precede the operation-specific host authorization work in #289.
+Every write step must match the exact task type and the
+[host write catalogue](adr/ADR-0011-agent-write-authorization.md). Submission and
+replay require the corresponding permission in both the request and the current
+grants. The claim and progress writers check each step again for both the creator
+and the executor. Agent authority comes from an explicit snapshot intersected
+with the current owner and requires the corresponding lifecycle capability.
+A missing write permission prevents a lease even when the Agent advertises support.
+An unregistered operation may appear in a dry run but cannot authorize dispatch.
+The cancelling holder can still learn that it must stop without renewing its lease.
+
+These checks apply to the stored task targets. Verification of indirect changes
+and host-side confirmation before each side effect remain tracked under #291.
 Production polling remains disabled.
 
 Changes to preset roles, custom roles, Agent grants and server capabilities
@@ -463,8 +474,10 @@ no task row and no plan binding survive. That is the rule from `docs/SECURITY-IN
 | Operation | Rule |
 |---|---|
 | list / get | `tasks.read` plus every target inside the caller's scope; a partially covered target set is refused rather than returned |
-| submit / cancel | `tasks.operate` plus every plan or task target inside the caller's scope |
-| claim / progress / result | the authenticated principal must be the leased Agent itself, and its resolved grant must cover the node it runs on |
+| submit / replay | `tasks.operate`, the exact write permission and coverage of all plan targets |
+| cancel | `tasks.operate` plus every plan or task target inside the caller's scope |
+| claim / replay / progress | the authenticated Agent must cover its node and every task target, with current operation authority for the creator, owner and executor |
+| result | the authenticated principal must be the leased Agent itself, and its resolved grant must cover the node it runs on |
 
 An Agent also needs an unexpired lease on the task in claimed, running or cancelling
 state. The lease deadline applies even before the next sweep. Internal revocation

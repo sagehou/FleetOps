@@ -118,7 +118,7 @@ func TestTasksGetReadsThePersistedProgress(t *testing.T) {
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim: %v (%+v)", err, claim)
 	}
-	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, domain.OperationSystemdRestart)
 	if err != nil {
 		t.Fatalf("build step: %v", err)
 	}

@@ -20,6 +20,15 @@ func systemdClaim() app.ClaimInput {
 	}
 }
 
+// setAgentHostWritePermissions replaces the fixture Agent's explicit persisted host writes.
+func setAgentHostWritePermissions(t *testing.T, h *harness, permissions ...domain.Permission) {
+	t.Helper()
+	if err := h.store.RBAC().SetAgentPermissionGrants(t.Context(), testAgentID,
+		permissions, testUserID, testNow); err != nil {
+		t.Fatalf("set stored Agent permissions: %v", err)
+	}
+}
+
 // setStoredAgentCapabilities replaces the capability grants stored for an Agent identity.
 func setStoredAgentCapabilities(t *testing.T, h *harness, kinds ...domain.AgentCapabilityKind) {
 	t.Helper()
@@ -36,6 +45,7 @@ func setStoredAgentCapabilities(t *testing.T, h *harness, kinds ...domain.AgentC
 func seedApprovedTask(t *testing.T, h *harness, id, operation string, createdAt domain.Timestamp) {
 	t.Helper()
 	ctx := context.Background()
+	ensureTestOperationPermission(t, h, operation)
 	principal := domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID}
 	task, err := domain.NewTask(id, operation, contract.RiskLevelHigh, principal, createdAt)
 	if err != nil {
@@ -283,8 +293,10 @@ func TestClaimIntersectsServerAndDeclaredCapabilities(t *testing.T) {
 		h := newHarness(t)
 		setStoredAgentCapabilities(t, h,
 			contract.AgentCapabilityKindSystemdLifecycle, contract.AgentCapabilityKindDockerLifecycle)
-		seedApprovedTask(t, h, dockerTaskID, "docker.restart", testNow.Add(-2*time.Minute))
-		seedApprovedTask(t, h, systemdTaskID, "systemd.restart", testNow.Add(-time.Minute))
+		setAgentHostWritePermissions(t, h,
+			domain.PermissionSystemdUnitWrite, domain.PermissionDockerContainerWrite)
+		seedApprovedTask(t, h, dockerTaskID, domain.OperationDockerRestart, testNow.Add(-2*time.Minute))
+		seedApprovedTask(t, h, systemdTaskID, domain.OperationSystemdRestart, testNow.Add(-time.Minute))
 		dockerBefore := storedTask(t, h, dockerTaskID)
 
 		claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{
@@ -303,8 +315,8 @@ func TestClaimIntersectsServerAndDeclaredCapabilities(t *testing.T) {
 		ctx := context.Background()
 		h := newHarness(t)
 		setStoredAgentCapabilities(t, h, contract.AgentCapabilityKindSystemdLifecycle)
-		seedApprovedTask(t, h, dockerTaskID, "docker.restart", testNow.Add(-2*time.Minute))
-		seedApprovedTask(t, h, systemdTaskID, "systemd.restart", testNow.Add(-time.Minute))
+		seedApprovedTask(t, h, dockerTaskID, domain.OperationDockerRestart, testNow.Add(-2*time.Minute))
+		seedApprovedTask(t, h, systemdTaskID, domain.OperationSystemdRestart, testNow.Add(-time.Minute))
 		dockerBefore := storedTask(t, h, dockerTaskID)
 
 		claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{
@@ -326,7 +338,7 @@ func TestClaimIntersectsServerAndDeclaredCapabilities(t *testing.T) {
 		ctx := context.Background()
 		h := newHarness(t)
 		setStoredAgentCapabilities(t, h, contract.AgentCapabilityKindSystemdLifecycle)
-		seedApprovedTask(t, h, dockerTaskID, "docker.restart", testNow.Add(-time.Minute))
+		seedApprovedTask(t, h, dockerTaskID, domain.OperationDockerRestart, testNow.Add(-time.Minute))
 		dockerBefore := storedTask(t, h, dockerTaskID)
 
 		claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{
@@ -345,7 +357,7 @@ func TestClaimIntersectsServerAndDeclaredCapabilities(t *testing.T) {
 		ctx := context.Background()
 		h := newHarness(t)
 		setStoredAgentCapabilities(t, h)
-		seedApprovedTask(t, h, systemdTaskID, "systemd.restart", testNow.Add(-time.Minute))
+		seedApprovedTask(t, h, systemdTaskID, domain.OperationSystemdRestart, testNow.Add(-time.Minute))
 		systemdBefore := storedTask(t, h, systemdTaskID)
 
 		claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{
@@ -369,7 +381,9 @@ func TestClaimReachesWorkBehindUnsupportedLocalCapabilities(t *testing.T) {
 	h := newHarness(t)
 	setStoredAgentCapabilities(t, h,
 		contract.AgentCapabilityKindSystemdLifecycle, contract.AgentCapabilityKindDockerLifecycle)
-	createdAt := h.seedClaimBacklog(t, testNodeID, "docker.restart")
+	setAgentHostWritePermissions(t, h,
+		domain.PermissionSystemdUnitWrite, domain.PermissionDockerContainerWrite)
+	createdAt := h.seedClaimBacklog(t, testNodeID, domain.OperationDockerRestart)
 	h.insertPlan(t, testPlanID, "approved", "")
 	local := h.submit(t, testPlanID)
 
@@ -400,6 +414,8 @@ func TestClaimHeldLeaseLocalCapabilityLossReturnsEmpty(t *testing.T) {
 	h := newHarness(t)
 	setStoredAgentCapabilities(t, h,
 		contract.AgentCapabilityKindSystemdLifecycle, contract.AgentCapabilityKindDockerLifecycle)
+	setAgentHostWritePermissions(t, h,
+		domain.PermissionSystemdUnitWrite, domain.PermissionDockerContainerWrite)
 	h.insertPlan(t, testPlanID, "approved", "")
 	held := h.submit(t, testPlanID)
 	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{
@@ -411,7 +427,7 @@ func TestClaimHeldLeaseLocalCapabilityLossReturnsEmpty(t *testing.T) {
 	}
 
 	otherID := "19700000-0000-4000-8000-000000000101"
-	seedApprovedTask(t, h, otherID, "docker.restart", h.clock.Now())
+	seedApprovedTask(t, h, otherID, domain.OperationDockerRestart, h.clock.Now())
 	heldBefore := storedTask(t, h, held.ID)
 	otherBefore := storedTask(t, h, otherID)
 	heldAuditBefore := len(h.auditEvents(t, held.ID))
@@ -451,6 +467,8 @@ func TestClaimHeldLeaseLocalCapabilityRestoreKeepsAttemptAcrossReopen(t *testing
 	h := newHarness(t)
 	setStoredAgentCapabilities(t, h,
 		contract.AgentCapabilityKindSystemdLifecycle, contract.AgentCapabilityKindDockerLifecycle)
+	setAgentHostWritePermissions(t, h,
+		domain.PermissionSystemdUnitWrite, domain.PermissionDockerContainerWrite)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
 	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{

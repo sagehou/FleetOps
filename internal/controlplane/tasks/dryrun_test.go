@@ -94,20 +94,24 @@ func addDryRunDependency(t *testing.T, h *harness) {
 	}
 }
 
-// createDryRunResourcePlan creates a low-risk, policy-approved plan against one resource.
+// createDryRunResourcePlan creates a controlled container.restart plan against one observed
+// container and its node.
 func createDryRunResourcePlan(t *testing.T, h *harness, key string) domain.Plan {
 	t.Helper()
+	ensureTestHostPermission(t, h, domain.PermissionDockerContainerWrite)
 	result, err := h.engine.CreatePlan(context.Background(), planCreator(), app.PlanInput{
-		TaskType: "docker.container.inspect",
-		Targets: []domain.ResourceScope{{
-			Type: contract.ScopeTypeResource,
-			ID:   dryRunContainer,
-		}},
+		TaskType: domain.OperationDockerRestart,
+		Targets: []domain.ResourceScope{
+			{Type: contract.ScopeTypeNode, ID: testNodeID},
+			{Type: contract.ScopeTypeResource, ID: dryRunContainer},
+		},
 		Steps: []app.PlanStepInput{{
-			StepID:     "inspect",
-			Operation:  "docker.container.inspect",
-			DependsOn:  []string{},
-			Parameters: map[string]any{},
+			StepID:    "restart",
+			Operation: domain.OperationDockerRestart,
+			DependsOn: []string{},
+			Parameters: map[string]any{
+				domain.OperationParameterResourceID: dryRunContainer,
+			},
 		}},
 		IdempotencyKey: "dryrun-plan-" + key,
 	})
@@ -117,20 +121,23 @@ func createDryRunResourcePlan(t *testing.T, h *harness, key string) domain.Plan 
 	return result.Value
 }
 
-// createDryRunNodePlan creates a low-risk plan against one node.
+// createDryRunNodePlan creates a controlled systemd unit restart plan against one observed unit
+// and its node.
 func createDryRunNodePlan(t *testing.T, h *harness, key string) domain.Plan {
 	t.Helper()
 	result, err := h.engine.CreatePlan(context.Background(), planCreator(), app.PlanInput{
-		TaskType: "systemd.status",
-		Targets: []domain.ResourceScope{{
-			Type: contract.ScopeTypeNode,
-			ID:   testNodeID,
-		}},
+		TaskType: domain.OperationSystemdRestart,
+		Targets: []domain.ResourceScope{
+			{Type: contract.ScopeTypeNode, ID: testNodeID},
+			{Type: contract.ScopeTypeResource, ID: testSystemdResource},
+		},
 		Steps: []app.PlanStepInput{{
-			StepID:     "status",
-			Operation:  "systemd.status",
-			DependsOn:  []string{},
-			Parameters: map[string]any{},
+			StepID:    "restart",
+			Operation: domain.OperationSystemdRestart,
+			DependsOn: []string{},
+			Parameters: map[string]any{
+				domain.OperationParameterResourceID: testSystemdResource,
+			},
 		}},
 		IdempotencyKey: "dryrun-plan-" + key,
 	})
@@ -162,8 +169,7 @@ func TestDryRunPlanIsImmutableAndVersioned(t *testing.T) {
 		}
 	}
 
-	changedInput := highRiskPlanInput("dryrun-immutable-two")
-	changedInput.Parameters = map[string]any{"mode": "immediate"}
+	changedInput := packagePlanInput("dryrun-immutable-two", "1.2", "nginx")
 	second, err := h.engine.CreatePlan(ctx, planCreator(), changedInput)
 	if err != nil {
 		t.Fatalf("create changed plan: %v", err)
@@ -227,6 +233,7 @@ func TestDryRunExecutionBindsOnePlanOnce(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	plan := createDryRunNodePlan(t, h, "bind")
+	approveTestPlan(t, h, plan)
 
 	first, err := h.engine.SubmitTask(ctx, planCreator(), plan.ID, plan.Fingerprint, "dryrun-bind-one")
 	if err != nil {
@@ -256,6 +263,7 @@ func TestDryRunExpiredPlanIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	plan := createDryRunNodePlan(t, h, "expired")
+	approveTestPlan(t, h, plan)
 	h.clock.Advance(25 * time.Hour)
 
 	_, err := h.engine.SubmitTask(context.Background(), planCreator(), plan.ID, plan.Fingerprint, "dryrun-expired")
@@ -270,9 +278,25 @@ func TestDryRunExecutionRefusesImpactDrift(t *testing.T) {
 	t.Parallel()
 	h := newDryRunHarness(t)
 	plan := createDryRunResourcePlan(t, h, "impact-drift")
+	approveTestPlan(t, h, plan)
 	addDryRunDependency(t, h)
 
-	_, err := h.engine.SubmitTask(context.Background(), planCreator(), plan.ID, plan.Fingerprint, "dryrun-impact-drift")
+	// A submitter without container write authority must not invalidate
+	// someone else's plan or consume its approval through a drift check.
+	_, denied := h.engine.SubmitTask(t.Context(), operator(), plan.ID, plan.Fingerprint, "unauthorized-drift")
+	if !isPermissionDenied(denied) || hasAuditReason(t, h, plan.ID, "impact_snapshot_drift") {
+		t.Fatalf("unauthorized preflight reached drift handling: %v", denied)
+	}
+	stored, readErr := h.store.Plans().GetPlan(t.Context(), plan.ID)
+	if readErr != nil || stored.Status != contract.PlanStatusApproved || stored.TaskID != nil {
+		t.Fatalf("unauthorized drift check changed plan: %v", readErr)
+	}
+	approval, readErr := h.store.Plans().GetApprovalForPlan(t.Context(), plan.ID)
+	if readErr != nil || approval.Status != contract.ApprovalStatusGranted {
+		t.Fatalf("unauthorized drift check revoked approval: %v", readErr)
+	}
+
+	_, err := h.engine.SubmitTask(context.Background(), dockerPlanCreator(), plan.ID, plan.Fingerprint, "dryrun-impact-drift")
 	if !isAuthCode(err, app.AuthCodePreconditionFailed) {
 		t.Fatalf("error = %v, want precondition_failed", err)
 	}
@@ -302,6 +326,7 @@ func TestDryRunExecutionRefusesTargetDrift(t *testing.T) {
 	ctx := context.Background()
 	h := newDryRunHarness(t)
 	plan := createDryRunNodePlan(t, h, "target-drift")
+	approveTestPlan(t, h, plan)
 
 	node, err := h.store.Nodes().GetNode(ctx, testNodeID)
 	if err != nil {
@@ -329,8 +354,9 @@ func TestDryRunExecutionChecksAreAudited(t *testing.T) {
 	t.Parallel()
 	h := newDryRunHarness(t)
 	plan := createDryRunResourcePlan(t, h, "audit")
+	approveTestPlan(t, h, plan)
 
-	if _, err := h.engine.SubmitTask(context.Background(), planCreator(), plan.ID, plan.Fingerprint, "dryrun-audit-submit"); err != nil {
+	if _, err := h.engine.SubmitTask(context.Background(), dockerPlanCreator(), plan.ID, plan.Fingerprint, "dryrun-audit-submit"); err != nil {
 		t.Fatalf("submit audited plan: %v", err)
 	}
 	events := auditEventsForPlan(t, h, plan.ID)
@@ -348,6 +374,7 @@ func TestDryRunExecutionChecksAreAudited(t *testing.T) {
 	}
 
 	refused := createDryRunNodePlan(t, h, "audit-refused")
+	approveTestPlan(t, h, refused)
 	node, err := h.store.Nodes().GetNode(context.Background(), testNodeID)
 	if err != nil {
 		t.Fatalf("read node: %v", err)
@@ -457,6 +484,7 @@ func TestDryRunNewVersionSupersedesOlderPlan(t *testing.T) {
 	h := newDryRunHarness(t)
 	older := createDryRunResourcePlan(t, h, "supersede-old")
 	newer := createDryRunResourcePlan(t, h, "supersede-new")
+	approveTestPlan(t, h, newer)
 
 	storedOlder, err := h.engine.GetPlan(ctx, planCreator(), older.ID)
 	if err != nil {
@@ -483,13 +511,13 @@ func TestDryRunNewVersionSupersedesOlderPlan(t *testing.T) {
 			storedNewer.Status(), storedNewer.SupersededBy)
 	}
 
-	if _, err := h.engine.SubmitTask(ctx, planCreator(), older.ID, older.Fingerprint, "dryrun-old-version"); !isAuthCode(err, app.AuthCodePlanNotExecutable) {
+	if _, err := h.engine.SubmitTask(ctx, dockerPlanCreator(), older.ID, older.Fingerprint, "dryrun-old-version"); !isAuthCode(err, app.AuthCodePlanNotExecutable) {
 		t.Fatalf("old version submit error = %v, want plan_not_executable", err)
 	}
 	if !hasAuditReason(t, h, older.ID, "plan_superseded") {
 		t.Fatal("the superseded refusal was not audited with its reason")
 	}
-	if _, err := h.engine.SubmitTask(ctx, planCreator(), newer.ID, newer.Fingerprint, "dryrun-new-version"); err != nil {
+	if _, err := h.engine.SubmitTask(ctx, dockerPlanCreator(), newer.ID, newer.Fingerprint, "dryrun-new-version"); err != nil {
 		t.Fatalf("new version submit: %v", err)
 	}
 
@@ -507,14 +535,14 @@ func TestDryRunNewVersionSupersedesOlderPlan(t *testing.T) {
 // insertLegacyReadyPlan writes an approved pre-migration row without impact provenance.
 func insertLegacyReadyPlan(t *testing.T, h *harness, planID domain.PlanID) {
 	t.Helper()
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	steps := `[{"step_id":"restart","operation":"` + domain.OperationSystemdRestart + `","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:legacy', ?, ?, '{}', 1, 0,
+		VALUES (?, 'systemd.unit.restart', 'high', 'approved', 'sha256:legacy', ?, ?, '{}', 1, 0,
 		        'user', ?, ?, ?)`,
 		planID, targets, steps, testUserID, instant, expires); err != nil {
 		t.Fatalf("insert legacy plan: %v", err)
@@ -525,7 +553,7 @@ func insertLegacyReadyPlan(t *testing.T, h *harness, planID domain.PlanID) {
 // content. It simulates a corrupted or rewritten row that the content trigger could not catch.
 func insertDryRunFingerprintDriftPlan(t *testing.T, h *harness) {
 	t.Helper()
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	steps := `[{"step_id":"restart","operation":"` + domain.OperationSystemdRestart + `","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
@@ -534,7 +562,7 @@ func insertDryRunFingerprintDriftPlan(t *testing.T, h *harness) {
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, impact_provenance,
 		 requires_approval, created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:wrong', ?, ?, '{}', ?, 1, 'user', ?, ?, ?)`,
+		VALUES (?, 'systemd.unit.restart', 'high', 'approved', 'sha256:wrong', ?, ?, '{}', ?, 1, 'user', ?, ?, ?)`,
 		testPlanID, targets, steps, provenance, testUserID, instant, expires); err != nil {
 		t.Fatalf("insert fingerprint-drift plan: %v", err)
 	}

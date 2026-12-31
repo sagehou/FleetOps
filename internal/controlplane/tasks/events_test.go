@@ -65,7 +65,7 @@ func TestTaskEventBrokerDeliversLifecycleAndProgress(t *testing.T) {
 		t.Fatalf("claim event status = %q, want claimed", claimed.Status)
 	}
 
-	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, domain.OperationSystemdRestart)
 	if err != nil {
 		t.Fatalf("build step: %v", err)
 	}

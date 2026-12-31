@@ -157,16 +157,16 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		c.Fail("create agent: %v", err)
 		return
 	}
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	steps := `[{"step_id":"restart","operation":"systemd.unit.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + nodeID + `"}]`
 	planTargets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
 	plan := &domain.Plan{
-		TaskType: "systemd.restart",
+		TaskType: "systemd.unit.restart",
 		Risk:     contract.RiskLevelHigh,
 		Targets:  planTargets,
 		Steps: []domain.PlanStep{{
 			StepID:         "restart",
-			Operation:      "systemd.restart",
+			Operation:      "systemd.unit.restart",
 			DependsOn:      []string{},
 			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
 			ParametersHash: "sha256:params",
@@ -183,7 +183,7 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
+		VALUES (?, 'systemd.unit.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
 		        'user', ?, ?, ?, ?, ?)`,
 		planID, fingerprint, targets, steps, userID,
 		instant.Format("2006-01-02T15:04:05.000000000Z"),
@@ -203,15 +203,18 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		return
 	}
 	owner := userID
+	seedUnitWriteGrants(ctx, c, store, userID, agentID, instant)
 	operator := app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
-		Role:      domain.RoleOperator,
-		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
-		Transport: domain.TransportREST,
+		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
+		Role:        domain.RoleOperator,
+		Permissions: append(domain.PermissionsForRole(domain.RoleOperator), domain.PermissionSystemdUnitWrite),
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+		Transport:   domain.TransportREST,
 	}
 	agentActor := app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
 		OwningUserID:   &owner,
+		Permissions:    []domain.Permission{domain.PermissionSystemdUnitWrite},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
@@ -376,4 +379,11 @@ func TestGraphBothEndpoints(t *testing.T) {
 	c.Require(found, "the matrix has no denied relationship read")
 	c.Step("matrix contains a denied relationship visibility case")
 	c.Pass()
+}
+
+// Fault and revocation fixtures need a real, narrowly authorized lease before
+// injecting the fault. The signed product case uses the management API.
+func seedUnitWriteGrants(ctx context.Context, c *caseRecorder, store *sqlitestore.Store, user, agent string, now time.Time) {
+	c.NoError(fixtures.SeedTaskGrants(ctx, store.RBAC(), user, agent, now, domain.PermissionSystemdUnitWrite),
+		"authorize unit operator and executor")
 }

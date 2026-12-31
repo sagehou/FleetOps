@@ -67,11 +67,11 @@ func steppedUpOperator(at time.Time) app.Actor {
 func (h *harness) insertApprovedPlanWithApproval(t *testing.T, planID string, risk domain.RiskLevel) {
 	t.Helper()
 	ctx := context.Background()
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	steps := `[{"step_id":"restart","operation":"` + domain.OperationSystemdRestart + `","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targetsJSON := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
 	targets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
 	plan := &domain.Plan{
-		TaskType:         "systemd.restart",
+		TaskType:         domain.OperationSystemdRestart,
 		Risk:             risk,
 		Targets:          targets,
 		RequiresApproval: true,
@@ -79,7 +79,7 @@ func (h *harness) insertApprovedPlanWithApproval(t *testing.T, planID string, ri
 	}
 	plan.Steps = []domain.PlanStep{{
 		StepID:         "restart",
-		Operation:      "systemd.restart",
+		Operation:      domain.OperationSystemdRestart,
 		DependsOn:      []string{},
 		FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
 		ParametersHash: "sha256:params",
@@ -104,7 +104,7 @@ func (h *harness) insertApprovedPlanWithApproval(t *testing.T, planID string, ri
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance, approval_id)
-		VALUES (?, 'systemd.restart', ?, 'approved', ?, ?, ?, '{}', 1, 0, 'user', ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, 'systemd.unit.restart', ?, 'approved', ?, ?, ?, '{}', 1, 0, 'user', ?, ?, ?, ?, ?, ?)`,
 		planID, string(risk), fingerprint, targetsJSON, steps, testUserID, instant, expires,
 		plan.TargetKey, provenance, approvalID); err != nil {
 		t.Fatalf("insert plan %s: %v", planID, err)
@@ -249,15 +249,8 @@ func TestStepUpIsBoundToThePlanFingerprint(t *testing.T) {
 	}
 
 	// A different plan (different target) cannot inherit the approval or its step-up.
-	other, err := h.engine.CreatePlan(ctx, planCreator(), app.PlanInput{
-		TaskType: "package.update",
-		Targets:  []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testOtherNodeID}},
-		Steps: []app.PlanStepInput{{
-			StepID: "update", Operation: "package.update", DependsOn: []string{},
-			Parameters: map[string]any{"package": "nginx"},
-		}},
-		IdempotencyKey: "stepup-binding-b",
-	})
+	other, err := h.engine.CreatePlan(ctx, planCreator(),
+		packagePlanInput("stepup-binding-b", "1.1", "redis"))
 	if err != nil {
 		t.Fatalf("CreatePlan other: %v", err)
 	}

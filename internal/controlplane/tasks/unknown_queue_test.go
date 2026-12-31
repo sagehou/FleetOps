@@ -69,7 +69,7 @@ func TestAutomaticUnknownQueueSkipsExhausted(t *testing.T) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 				(id, type, risk, status, created_by_kind, created_by_id, unknown_reason,
 				 created_at, updated_at)
-				VALUES (?, 'systemd.restart', 'high', 'unknown', 'user', ?, ?, ?, ?)`,
+				VALUES (?, 'systemd.unit.restart', 'high', 'unknown', 'user', ?, ?, ?, ?)`,
 				item.id, testUserID, "unanswered_while_running", at, at); err != nil {
 				return fmt.Errorf("insert task %s: %w", item.id, err)
 			}

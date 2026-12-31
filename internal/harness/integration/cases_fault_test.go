@@ -388,16 +388,16 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		c.Fail("create agent: %v", err)
 		return
 	}
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	steps := `[{"step_id":"restart","operation":"systemd.unit.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + nodeID + `"}]`
 	planTargets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
 	plan := &domain.Plan{
-		TaskType: "systemd.restart",
+		TaskType: "systemd.unit.restart",
 		Risk:     contract.RiskLevelHigh,
 		Targets:  planTargets,
 		Steps: []domain.PlanStep{{
 			StepID:         "restart",
-			Operation:      "systemd.restart",
+			Operation:      "systemd.unit.restart",
 			DependsOn:      []string{},
 			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
 			ParametersHash: "sha256:params",
@@ -415,7 +415,7 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
+		VALUES (?, 'systemd.unit.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
 		        'user', ?, ?, ?, ?, ?)`,
 		planID, fingerprint, targets, steps, userID,
 		instant.Format("2006-01-02T15:04:05.000000000Z"),
@@ -438,15 +438,18 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		return
 	}
 	owner := userID
+	seedUnitWriteGrants(ctx, c, store, userID, agentID, instant)
 	operator := app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
-		Role:      domain.RoleOperator,
-		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
-		Transport: domain.TransportREST,
+		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
+		Role:        domain.RoleOperator,
+		Permissions: append(domain.PermissionsForRole(domain.RoleOperator), domain.PermissionSystemdUnitWrite),
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+		Transport:   domain.TransportREST,
 	}
 	agentActor := app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
 		OwningUserID:   &owner,
+		Permissions:    []domain.Permission{domain.PermissionSystemdUnitWrite},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},

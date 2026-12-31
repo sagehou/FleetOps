@@ -171,7 +171,7 @@ func assertPermissionDenied(t *testing.T, status int, body []byte) {
 
 func assertNoTaskDetails(t *testing.T, body []byte, taskID domain.TaskID) {
 	t.Helper()
-	for _, private := range []string{taskID, routePlanID, routeNodeID, "systemd.restart", "sha256:params", "lease_expires_at"} {
+	for _, private := range []string{taskID, routePlanID, routeNodeID, "systemd.unit.restart", "sha256:params", "lease_expires_at"} {
 		if strings.Contains(string(body), private) {
 			t.Fatalf("response exposed task detail %q: %s", private, body)
 		}
@@ -473,6 +473,23 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		assertNoTaskDetails(t, raw, task.ID)
 	})
 
+	t.Run("capability_without_write_cannot_claim", func(t *testing.T) {
+		server, store, operator, _ := newClaimMatrixServer(t)
+		if err := store.RBAC().SetAgentPermissionGrants(t.Context(), routeAgentID,
+			[]domain.Permission{domain.PermissionResourcesRead}, routeUserID, routeNow); err != nil {
+			t.Fatal(err)
+		}
+		task := submitRouteTask(t, store, operator, "missing-unit-write")
+		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 0, []string{"systemd_lifecycle"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPermissionDenied(t, status, raw)
+		assertTaskUntouched(t, store, task.ID)
+		assertNoHeldLease(t, store)
+		assertNoTaskDetails(t, raw, task.ID)
+	})
+
 	t.Run("authorized_server_but_not_declared_returns_empty", func(t *testing.T) {
 		server, store, operator, capture := newClaimMatrixServer(t)
 		task := submitRouteTask(t, store, operator, "auth-server-only")
@@ -498,7 +515,7 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 
 	t.Run("declared_locally_but_not_authorized_returns_empty", func(t *testing.T) {
 		server, store, _, capture := newClaimMatrixServer(t)
-		taskID := seedClaimCapabilityTasks(t, store, "docker.restart", 1)[0]
+		taskID := seedClaimCapabilityTasks(t, store, "docker.container.restart", 1)[0]
 		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 0, []string{"docker_lifecycle"}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
@@ -557,10 +574,12 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		if err := store.Nodes().CreateNode(ctx, *other); err != nil {
 			t.Fatalf("create remote node: %v", err)
 		}
-		task := submitRouteTask(t, store, operator, "auth-empty-denied")
 		if err := setWaitGrants(ctx, server, operator, remote); err != nil {
 			t.Fatalf("narrow Agent grants: %v", err)
 		}
+		// Submit after narrowing. Revoking the last executor of pre-existing
+		// work would itself cancel that work before this poll.
+		task := submitRouteTask(t, store, operator, "auth-empty-denied")
 		status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, 25, []string{}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)

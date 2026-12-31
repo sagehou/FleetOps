@@ -130,6 +130,12 @@ func (h *harness) recordHeartbeat(t *testing.T, at time.Time) {
 func TestPackageUpgradeSubmissionRequiresALiveNode(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	// The shared fixture seeds a recent heartbeat so other package plans have a live node.
+	// Clear it here so this test still observes the no-heartbeat precondition.
+	if _, err := h.store.Database().Writer().ExecContext(context.Background(),
+		`UPDATE nodes SET last_heartbeat_at = NULL WHERE id = ?`, testNodeID); err != nil {
+		t.Fatalf("clear heartbeat: %v", err)
+	}
 	h.seedPackageResource(t)
 	h.insertPackagePlan(t, packagePlanID)
 

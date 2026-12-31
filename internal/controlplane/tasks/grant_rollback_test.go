@@ -49,8 +49,7 @@ func TestGrantReplayRollbackAndRestart(t *testing.T) {
 			cancelled++
 		}
 	}
-	admin := operator()
-	admin.Role = domain.RoleAdmin
+	admin := adminActor()
 	service := newAgentService(t, h)
 	base, explicitBefore, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
 	if err != nil {

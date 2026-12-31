@@ -114,16 +114,21 @@ func newTaskRouteServer(t *testing.T, configure ...func(*httpapi.Config)) (*task
 	if err := store.Agents().CreateAgentIdentity(ctx, *agent, routeUserID); err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	if err := store.RBAC().SetAgentPermissionGrants(ctx, routeAgentID, []domain.Permission{
+		domain.PermissionResourcesRead, domain.PermissionSystemdUnitWrite,
+	}, routeUserID, now); err != nil {
+		t.Fatal(err)
+	}
+	steps := `[{"step_id":"restart","operation":"systemd.unit.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + routeNodeID + `"}]`
 	planTargets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: routeNodeID}}
 	plan := &domain.Plan{
-		TaskType: "systemd.restart",
+		TaskType: "systemd.unit.restart",
 		Risk:     contract.RiskLevelHigh,
 		Targets:  planTargets,
 		Steps: []domain.PlanStep{{
 			StepID:         "restart",
-			Operation:      "systemd.restart",
+			Operation:      "systemd.unit.restart",
 			DependsOn:      []string{},
 			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
 			ParametersHash: "sha256:params",
@@ -140,7 +145,7 @@ func newTaskRouteServer(t *testing.T, configure ...func(*httpapi.Config)) (*task
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
+		VALUES (?, 'systemd.unit.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
 		        'user', ?, ?, ?, ?, ?)`,
 		routePlanID, fingerprint, targets, steps, routeUserID,
 		now.UTC().Format("2006-01-02T15:04:05.000000000Z"),
@@ -183,7 +188,7 @@ func newTaskRouteServer(t *testing.T, configure ...func(*httpapi.Config)) (*task
 	t.Cleanup(httpServer.Close)
 	operator := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: routeUserID},
-		Role:      domain.RoleOperator,
+		Role:      domain.RoleOwner,
 		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
 	}
 	return &taskRouteServer{Server: httpServer, key: key, agents: authenticator}, store, operator
@@ -394,7 +399,7 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	setScopes := func(scopes ...domain.ResourceScope) {
 		t.Helper()
 		view, err := server.agents.SetGrants(ctx, owner, routeAgentID, app.AgentGrantInput{
-			Permissions: []domain.Permission{domain.PermissionResourcesRead, domain.PermissionTasksOperate, domain.PermissionNodesOperate},
+			Permissions: []domain.Permission{domain.PermissionResourcesRead, domain.PermissionTasksOperate, domain.PermissionNodesOperate, domain.PermissionSystemdUnitWrite},
 			Scopes:      scopes,
 		})
 		if err != nil || len(view.EffectiveScope) != len(scopes) || (len(scopes) == 1 && view.EffectiveScope[0] != remote) {
@@ -465,7 +470,7 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, private := range []string{taskID, routePlanID, routeNodeID, "systemd.restart", "sha256:params", "lease_expires_at", "supported_capabilities"} {
+		for _, private := range []string{taskID, routePlanID, routeNodeID, "systemd.unit.restart", "sha256:params", "lease_expires_at", "supported_capabilities"} {
 			if strings.Contains(denied.Body.String(), private) || strings.Contains(string(detail), private) {
 				t.Fatal("claim denial exposed task or request data")
 			}

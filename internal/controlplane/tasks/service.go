@@ -494,10 +494,12 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if err != nil {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(err)
 	}
-	// A replay returns task data, so it needs the same current scope as a new binding.
-	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
-		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the plan targets a node outside the caller's resource scope")
+	// Drift detection can invalidate a plan and revoke its approval. Check
+	// authority before that preflight as well as inside the committing writer.
+	if err := s.readTx.ReadTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		return checkSubmission(ctx, repos, actor, plan)
+	}); err != nil {
+		return app.IdempotentResult[domain.Task]{}, mapStoreError(err)
 	}
 	if expectedFingerprint != "" && expectedFingerprint != plan.Fingerprint {
 		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePlanFingerprintMismatch,

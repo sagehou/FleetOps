@@ -21,10 +21,11 @@ const approverUserID = "99999999-9999-4999-8999-999999999999"
 // planCreator is an Operator: it may create a plan but not approve one.
 func planCreator() app.Actor {
 	return app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID, DisplayName: "Plan Operator"},
-		Role:      domain.RoleOperator,
-		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
-		Transport: domain.TransportREST,
+		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID, DisplayName: "Plan Operator"},
+		Role:        domain.RoleOperator,
+		Permissions: fixtureOperatorPermissions(),
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+		Transport:   domain.TransportREST,
 	}
 }
 
@@ -40,20 +41,9 @@ func planApprover(at time.Time) app.Actor {
 	}
 }
 
-// highRiskPlanInput is a high-risk package update targeting one node.
+// highRiskPlanInput is a high-risk package.upgrade plan targeting one package on one node.
 func highRiskPlanInput(key string) app.PlanInput {
-	return app.PlanInput{
-		TaskType: "package.update",
-		Targets:  []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
-		Steps: []app.PlanStepInput{{
-			StepID:     "update",
-			Operation:  "package.update",
-			DependsOn:  []string{},
-			Parameters: map[string]any{"package": "nginx"},
-		}},
-		Parameters:     map[string]any{"mode": "graceful"},
-		IdempotencyKey: key,
-	}
+	return packagePlanInput(key, "1.1", "nginx")
 }
 
 func TestPlanRiskGradingAndApprovalRequirement(t *testing.T) {
@@ -104,13 +94,13 @@ func TestPlanRiskGradingAndApprovalRequirement(t *testing.T) {
 				if plan.ApprovalID != nil {
 					t.Fatalf("a low-risk plan must not create an approval")
 				}
-				// A low-risk plan is executable immediately.
-				submitted, err := h.engine.SubmitTask(ctx, planCreator(), plan.ID, plan.Fingerprint, "low-risk-submit")
-				if err != nil {
-					t.Fatalf("submit low-risk plan: %v", err)
+				// A read-only operation is not an executable host-write step. The plan exists,
+				// but dispatching it must be refused as an unregistered host operation.
+				if _, err := h.engine.SubmitTask(ctx, planCreator(), plan.ID, plan.Fingerprint, "low-risk-submit"); !isPermissionDenied(err) {
+					t.Fatalf("submit unregistered read-only operation: %v, want permission_denied", err)
 				}
-				if submitted.Value.PlanID == nil || *submitted.Value.PlanID != plan.ID {
-					t.Fatalf("task is not bound to the plan")
+				if _, err := h.store.Tasks().FindTaskByPlan(ctx, plan.ID); !errors.Is(err, persistence.ErrNotFound) {
+					t.Fatalf("refused read-only plan left a task binding: %v", err)
 				}
 			}
 		})
@@ -159,8 +149,7 @@ func TestPlanCreateIsIdempotentAndFingerprintBound(t *testing.T) {
 		t.Fatalf("a retried create must return the original plan")
 	}
 
-	changed := input
-	changed.Parameters = map[string]any{"mode": "immediate"}
+	changed := packagePlanInput("plan-create-key-one", "1.2", "nginx")
 	_, err = h.engine.CreatePlan(ctx, planCreator(), changed)
 	if err == nil {
 		t.Fatalf("a reused key with changed content must be refused")
@@ -364,8 +353,7 @@ func TestParameterChangeInvalidatesTheDecision(t *testing.T) {
 		t.Fatalf("approve first plan: %v", err)
 	}
 
-	changedInput := highRiskPlanInput("parameter-change-second")
-	changedInput.Parameters = map[string]any{"mode": "immediate"}
+	changedInput := packagePlanInput("parameter-change-second", "1.2", "nginx")
 	second, err := h.engine.CreatePlan(ctx, planCreator(), changedInput)
 	if err != nil {
 		t.Fatalf("second plan: %v", err)

@@ -8,6 +8,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	corepackages "github.com/sagehou/FleetOps/internal/packages"
 )
 
 // Issue #43 acceptance: the one-time Owner emergency override that unblocks exactly the uncertain
@@ -16,42 +17,64 @@ import (
 // The plan is built through the real CreatePlan over the real Resource Graph, so the blocked set
 // is the #41 analysis result rather than a hand-written snapshot.
 
-// blockedCriticalPlan creates a Critical plan whose frozen snapshot contains one Unverified edge.
-func blockedCriticalPlan(t *testing.T, h *harness, key string) domain.Plan {
+var criticalPackageNames = []string{
+	"critical-package-a", "critical-package-b", "critical-package-c",
+	"critical-package-d", "critical-package-e",
+}
+
+// criticalPackagePlan creates a Critical package.upgrade plan whose five package targets plus the
+// node raise the deploy risk to Critical. When blocked is true one package target has an
+// Unverified relationship to the fixture container, so the frozen snapshot carries a blocked edge.
+func criticalPackagePlan(t *testing.T, h *harness, key string, blocked bool) domain.Plan {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := h.store.ResourceGraph().ApplyRelationships(ctx, []domain.RelationshipObservation{{
-		// `contains` propagates downstream in the stored direction, so a node-seeded
-		// analysis reaches the container and the unverified edge lands in the frozen block.
-		FromResourceID: testNodeID,
-		ToResourceID:   dryRunContainer,
-		Type:           contract.RelationshipTypeContains,
-		Source:         contract.RelationshipSourceAgentDiscovery,
-		Visibility:     contract.ResourceVisibilityUnverified,
-		ObservedAt:     h.clock.Now(),
-	}}, h.clock.Now()); err != nil {
-		t.Fatalf("record unverified dependency: %v", err)
+	observed := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	for _, name := range criticalPackageNames {
+		id := corepackages.PackageResourceID(domain.NodeID(testNodeID), name, "amd64")
+		if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO resources
+			(id, kind, node_id, display_name, visibility, provenance_source,
+			 provenance_observed_at, updated_at)
+			VALUES (?, 'package', ?, ?, 'active', 'agent_discovery', ?, ?)`,
+			id, testNodeID, name, observed, observed); err != nil {
+			t.Fatalf("seed critical package %s: %v", name, err)
+		}
 	}
-	created, err := h.engine.CreatePlan(ctx, planCreator(), app.PlanInput{
-		TaskType: "host.reboot",
-		Targets:  []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
-		Steps: []app.PlanStepInput{{
-			StepID: "reboot", Operation: "host.reboot", DependsOn: []string{},
-			Parameters: map[string]any{},
-		}},
-		IdempotencyKey: "blocked-critical-" + key,
-	})
+	if blocked {
+		targetID := corepackages.PackageResourceID(
+			domain.NodeID(testNodeID), criticalPackageNames[0], "amd64")
+		if _, err := h.store.ResourceGraph().ApplyRelationships(ctx, []domain.RelationshipObservation{{
+			FromResourceID: targetID,
+			ToResourceID:   dryRunContainer,
+			Type:           contract.RelationshipTypeContains,
+			Source:         contract.RelationshipSourceAgentDiscovery,
+			Visibility:     contract.ResourceVisibilityUnverified,
+			ObservedAt:     h.clock.Now(),
+		}}, h.clock.Now()); err != nil {
+			t.Fatalf("record unverified dependency: %v", err)
+		}
+	}
+	created, err := h.engine.CreatePlan(ctx, planCreator(),
+		packagePlanInput(key, "1.1", criticalPackageNames...))
 	if err != nil {
-		t.Fatalf("create blocked critical plan: %v", err)
+		t.Fatalf("create critical package plan: %v", err)
 	}
 	plan := created.Value
 	if plan.Risk != contract.RiskLevelCritical {
 		t.Fatalf("risk = %q, want critical", plan.Risk)
 	}
-	if len(plan.Impact.BlockingRelationships()) == 0 {
+	if blocked && len(plan.Impact.BlockingRelationships()) == 0 {
 		t.Fatalf("impact = %+v, want at least one blocked relationship", plan.Impact)
 	}
+	if !blocked && len(plan.Impact.BlockingRelationships()) != 0 {
+		t.Fatalf("impact = %+v, want no blocked relationships", plan.Impact)
+	}
 	return plan
+}
+
+// blockedCriticalPlan creates a Critical plan whose frozen snapshot contains one Unverified edge.
+func blockedCriticalPlan(t *testing.T, h *harness, key string) domain.Plan {
+	t.Helper()
+	return criticalPackagePlan(t, h, "blocked-critical-"+key, true)
 }
 
 // TestEmergencyOverrideIsRequiredForBlockedCriticalPlan is the gate and the happy path: no
@@ -175,22 +198,7 @@ func TestEmergencyOverrideRejectsANonBlockedPlan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := newDryRunHarness(t)
-	created, err := h.engine.CreatePlan(ctx, planCreator(), app.PlanInput{
-		TaskType: "host.reboot",
-		Targets:  []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
-		Steps: []app.PlanStepInput{{
-			StepID: "reboot", Operation: "host.reboot", DependsOn: []string{},
-			Parameters: map[string]any{},
-		}},
-		IdempotencyKey: "unblocked-critical",
-	})
-	if err != nil {
-		t.Fatalf("CreatePlan: %v", err)
-	}
-	plan := created.Value
-	if len(plan.Impact.BlockingRelationships()) != 0 {
-		t.Fatalf("fixture has blocked relationships: %+v", plan.Impact)
-	}
+	plan := criticalPackagePlan(t, h, "unblocked-critical", false)
 	if _, err := h.engine.DecideApproval(ctx, planApprover(testNow), plan.ID, domain.DecisionRequest{
 		Approve: true, ExpectedFingerprint: plan.Fingerprint,
 	}); err != nil {

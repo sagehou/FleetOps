@@ -177,7 +177,7 @@ func TestLeaseExpiryTransitionMatchesTheDeclaredTable(t *testing.T) {
 
 // sweepTask builds a minimal task for the batch tests.
 func sweepTask(id domain.TaskID) domain.Task {
-	return domain.Task{ID: id, Type: "systemd.restart",
+	return domain.Task{ID: id, Type: domain.OperationSystemdRestart,
 		CreatedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
 }
 
