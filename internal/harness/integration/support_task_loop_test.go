@@ -250,3 +250,75 @@ func holdSignedTask(ctx context.Context, t *testing.T, c *caseRecorder, topo *to
 		c.Step("revocation after claim returned 401 at progress and retry; no helper operation or result, task cancelled")
 	}
 }
+
+// Keep the identity active while the administrator removes only the unit write.
+// Both tasks come through MCP planning, human approval and execution.
+func exerciseGrantWithdrawal(ctx context.Context, c *caseRecorder, topo *topology.Topology,
+	browser *acceptanceBrowser, agentID string, key identity.KeyPair, approveRestart func(int, string) (string, string, string)) {
+	_, _, runningID := approveRestart(56, "grant-running")
+	wire := &taskWire{}
+	client := signedTaskClient(c, topo, wire, agentID, key)
+	claim, err := client.ClaimTask(ctx, telemetry.TaskClaimRequest{
+		AgentID: agentID, Capabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle},
+	})
+	c.NoError(err, "claim before grant withdrawal")
+	c.Require(len(claim.Tasks) == 1 && string(claim.Tasks[0].ID) == runningID, "unexpected grant withdrawal claim")
+	attempt := int64(1)
+	progress := generated.TaskProgressReport{
+		TaskID: claim.Tasks[0].ID, AgentID: generated.AgentIdentityID(agentID),
+		Attempt: &attempt, ReportedAt: time.Now().UTC(), ProgressPercent: 10,
+	}
+	running, err := client.ReportTaskProgress(ctx, runningID, progress)
+	c.NoError(err, "start before grant withdrawal")
+	c.Require(running.Status == generated.TaskStatusRunning && running.LeaseExpiresAt != nil, "missing running lease")
+	_, _, pendingID := approveRestart(58, "grant-pending")
+	c.Require(pendingID != runningID, "pending task reused running task")
+
+	path := "/api/v1/agents/" + agentID + "/grants"
+	status, raw, err := browser.do(ctx, http.MethodGet, path, nil, "")
+	c.Require(err == nil && status == http.StatusOK, "read grants before withdrawal: status=%d err=%v", status, err)
+	var before generated.AgentGrants
+	c.NoError(json.Unmarshal(raw, &before), "decode current grants")
+	write := string(domain.PermissionSystemdUnitWrite)
+	index := slices.Index(before.Permissions, write)
+	c.Require(index >= 0, "missing explicit unit write before withdrawal")
+	replace := func(version int64, permissions []string, idem string) generated.AgentGrants {
+		patch := generated.AgentGrantsPatch{ExpectedVersion: version, Permissions: permissions}
+		code, body, err := browser.do(ctx, http.MethodPatch, path, patch, idem)
+		c.Require(err == nil && code == http.StatusOK, "replace grants: status=%d err=%v", code, err)
+		var next generated.AgentGrants
+		c.NoError(json.Unmarshal(body, &next), "decode replaced grants")
+		c.Require(next.Version > version && slices.Equal(next.Permissions, permissions), "unexpected replacement grants")
+		return next
+	}
+	reduced := replace(before.Version, slices.Delete(slices.Clone(before.Permissions), index, index+1), "withdraw-unit-write")
+	progress.ReportedAt = time.Now().UTC()
+	stop, err := client.ReportTaskProgress(ctx, runningID, progress)
+	c.NoError(err, "receive signed stop after grant withdrawal")
+	c.Require(stop.Status == generated.TaskStatusCancelling && stop.LeaseExpiresAt != nil &&
+		stop.LeaseExpiresAt.Equal(*running.LeaseExpiresAt) && stop.Result == nil, "withdrawal renewed or completed running work")
+	result, err := client.ReportTaskResult(ctx, runningID, generated.TaskResultReport{
+		TaskID: progress.TaskID, AgentID: progress.AgentID, Attempt: attempt, ReportedAt: time.Now().UTC(),
+		Result: generated.TaskResult{Outcome: "cancelled"},
+	})
+	c.NoError(err, "confirm stop after grant withdrawal")
+	c.Require(result.Status == generated.TaskStatusCancelled, "checkpoint stop was not confirmed")
+	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusAccepted, http.StatusOK)
+
+	checkCancelled := func() {
+		for _, id := range []string{runningID, pendingID} {
+			code, body, err := browser.do(ctx, http.MethodGet, "/api/v1/tasks/"+id, nil, "")
+			c.Require(err == nil && code == http.StatusOK, "read task after withdrawal: status=%d err=%v", code, err)
+			var task generated.Task
+			c.NoError(json.Unmarshal(body, &task), "decode task after withdrawal")
+			c.Require(task.Status == generated.TaskStatusCancelled, "task %s status after withdrawal: %s", id, task.Status)
+			if id == pendingID {
+				c.Require(task.ClaimedByAgentID == nil, "pending task was leased during withdrawal")
+			}
+		}
+	}
+	checkCancelled()
+	replace(reduced.Version, before.Permissions, "restore-unit-write")
+	checkCancelled()
+	c.Step("removing systemd.unit.write cancelled pending work and stopped a signed running lease without renewal; regrant revived neither task")
+}

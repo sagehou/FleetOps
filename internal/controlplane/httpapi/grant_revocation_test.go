@@ -24,7 +24,8 @@ const (
 // TestGrantRouteRevokesAcrossPages drives the real administrator PATCH route over
 // SQLite: a mixed out-of-bounds scope write is refused, clearing the target account
 // cancels 201 tasks by ID across page boundaries, another account's tasks stay live,
-// and replaying the same idempotency key appends no duplicate audit.
+// the same key replays after a restart without duplicate audit, and a manager demoted
+// before the retry is refused without task or audit side effects.
 func TestGrantRouteRevokesAcrossPages(t *testing.T) {
 	t.Parallel()
 	f := newGrantRouteFixture(t)
@@ -143,10 +144,12 @@ func TestGrantRouteRevokesAcrossPages(t *testing.T) {
 	if err := f.store.Auth().SetScopes(ctx, ownerID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
 		t.Fatal(err)
 	}
+	managerID, manager := loginGrantRouteManager(t, f, "grant-revoke-owner")
+	managerCookies := map[string]string{"fleetops_session": manager.sessionCookie}
 	patch := generated.UserScopesPatch{ExpectedVersion: initial.Version, Scopes: []generated.ResourceScope{}}
 	const key = "grant-route-clear-across-pages"
 	clearedResult := doRequestWithKey(t, f.server, http.MethodPatch, path, patch,
-		cookies, testOrigin, f.owner.csrf, key)
+		managerCookies, testOrigin, manager.csrf, key)
 	if clearedResult.status != http.StatusOK || clearedResult.headers.Get("Idempotency-Replayed") == "true" {
 		t.Fatalf("PATCH clear = %d replay=%q (body %s)", clearedResult.status,
 			clearedResult.headers.Get("Idempotency-Replayed"), clearedResult.body)
@@ -161,9 +164,18 @@ func TestGrantRouteRevokesAcrossPages(t *testing.T) {
 	if auditAfterClear-auditBeforeMixed != persistence.MaxPageLimit+2 {
 		t.Fatalf("expected one account audit and one per cancelled task, got %d", auditAfterClear-auditBeforeMixed)
 	}
+	totalAfterClear := grantTotalAudits(t, f)
+
+	f.restart(t)
+	if got := grantMutationAudits(t, f); got != auditAfterClear {
+		t.Fatalf("restart changed grant audits: %d -> %d", auditAfterClear, got)
+	}
+	if got := grantTotalAudits(t, f); got != totalAfterClear {
+		t.Fatalf("restart changed audit events: %d -> %d", totalAfterClear, got)
+	}
 
 	replayResult := doRequestWithKey(t, f.server, http.MethodPatch, path, patch,
-		cookies, testOrigin, f.owner.csrf, key)
+		managerCookies, testOrigin, manager.csrf, key)
 	if replayResult.status != http.StatusOK || replayResult.headers.Get("Idempotency-Replayed") != "true" {
 		t.Fatalf("replay = %d replay=%q (body %s)", replayResult.status,
 			replayResult.headers.Get("Idempotency-Replayed"), replayResult.body)
@@ -175,6 +187,27 @@ func TestGrantRouteRevokesAcrossPages(t *testing.T) {
 	assertGrantScopes(t, replayed.Scopes)
 	if got := grantMutationAudits(t, f); got != auditAfterClear {
 		t.Fatalf("replay appended audits: %d -> %d", auditAfterClear, got)
+	}
+	if got := grantTotalAudits(t, f); got != totalAfterClear {
+		t.Fatalf("replay appended audit events: %d -> %d", totalAfterClear, got)
+	}
+	assertGrantRevocationState(t, f, want)
+
+	demoteGrantRouteManager(t, f, managerID)
+	f.restart(t)
+	auditAfterDemote := grantMutationAudits(t, f)
+	denialAfterDemote := grantDenialAudits(t, f)
+	deniedReplay := doRequestWithKey(t, f.server, http.MethodPatch, path, patch,
+		managerCookies, testOrigin, manager.csrf, key)
+	assertGrantProblem(t, deniedReplay, http.StatusForbidden, app.AuthCodePermissionDenied)
+	if got := deniedReplay.headers.Get("Idempotency-Replayed"); got != "" {
+		t.Fatalf("denied replay header = %q, want empty", got)
+	}
+	if got := grantMutationAudits(t, f); got != auditAfterDemote {
+		t.Fatalf("denied replay appended audits: %d -> %d", auditAfterDemote, got)
+	}
+	if got := grantDenialAudits(t, f); got != denialAfterDemote+1 {
+		t.Fatalf("denied replay recorded %d denial audits, want %d", got, denialAfterDemote+1)
 	}
 	assertGrantRevocationState(t, f, want)
 	exerciseAgentImpactRevocation(t, f, want)
@@ -242,7 +275,8 @@ func exerciseAgentImpactRevocation(t *testing.T, f *grantRouteFixture, want map[
 	t.Helper()
 	ctx := t.Context()
 	now := f.clock.Now()
-	cookies := map[string]string{"fleetops_session": f.owner.sessionCookie}
+	managerID, manager := loginGrantRouteManager(t, f, "grant-revoke-agent-owner")
+	cookies := map[string]string{"fleetops_session": manager.sessionCookie}
 	const path = "/api/v1/agents/" + grantRouteAgentID + "/grants"
 	const unit = "grant-route-local.service"
 	const dependent = "grant-route-dependent.service"
@@ -276,7 +310,7 @@ func exerciseAgentImpactRevocation(t *testing.T, f *grantRouteFixture, want map[
 		},
 	}
 	replace := func(key string) httpResult {
-		return doRequestWithKey(t, f.server, http.MethodPatch, path, patch, cookies, testOrigin, f.owner.csrf, key)
+		return doRequestWithKey(t, f.server, http.MethodPatch, path, patch, cookies, testOrigin, manager.csrf, key)
 	}
 	full := decodeGrantAgentGrants(t, replace("grant-both-nodes"))
 	err := f.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
@@ -374,10 +408,35 @@ func exerciseAgentImpactRevocation(t *testing.T, f *grantRouteFixture, want map[
 		t.Fatalf("linked revocation audits = %d, error %v", linked, err)
 	}
 	count := grantMutationAudits(t, f)
+	totalCount := grantTotalAudits(t, f)
+	f.restart(t)
+	if got := grantMutationAudits(t, f); got != count {
+		t.Fatalf("restart changed grant audits: %d -> %d", count, got)
+	}
+	if got := grantTotalAudits(t, f); got != totalCount {
+		t.Fatalf("restart changed audit events: %d -> %d", totalCount, got)
+	}
 	replay := replace(key)
 	if decodeGrantAgentGrants(t, replay).Version != narrowed.Version || replay.headers.Get("Idempotency-Replayed") != "true" ||
-		grantMutationAudits(t, f) != count {
+		grantMutationAudits(t, f) != count || grantTotalAudits(t, f) != totalCount {
 		t.Fatal("replaying Agent scope reduction changed the receipt or audit")
+	}
+	assertGrantRevocationState(t, f, want)
+
+	demoteGrantRouteManager(t, f, managerID)
+	f.restart(t)
+	auditAfterDemote := grantMutationAudits(t, f)
+	denialAfterDemote := grantDenialAudits(t, f)
+	denied := replace(key)
+	assertGrantProblem(t, denied, http.StatusForbidden, app.AuthCodePermissionDenied)
+	if got := denied.headers.Get("Idempotency-Replayed"); got != "" {
+		t.Fatalf("denied Agent replay header = %q, want empty", got)
+	}
+	if got := grantMutationAudits(t, f); got != auditAfterDemote {
+		t.Fatalf("denied Agent replay appended audits: %d -> %d", auditAfterDemote, got)
+	}
+	if got := grantDenialAudits(t, f); got != denialAfterDemote+1 {
+		t.Fatalf("denied Agent replay recorded %d denial audits, want %d", got, denialAfterDemote+1)
 	}
 	assertGrantRevocationState(t, f, want)
 }
