@@ -194,6 +194,8 @@ func (s *Server) routes() {
 
 	// Account administration.
 	s.mux.HandleFunc("GET /api/v1/users", s.authenticated(s.handleListUsers))
+	s.mux.HandleFunc("GET /api/v1/users/{userId}/scopes", s.authenticated(s.handleUserScopes))
+	s.mux.HandleFunc("PATCH /api/v1/users/{userId}/scopes", s.mutating(s.handleUserScopes))
 	s.mux.HandleFunc("POST /api/v1/users", s.mutating(s.handleCreateUser))
 	s.mux.HandleFunc("PATCH /api/v1/users/{userId}", s.mutating(s.handleUpdateUser))
 	s.mux.HandleFunc("POST /api/v1/users/{userId}/reset-credentials", s.mutating(s.handleResetUser))
@@ -257,6 +259,8 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/agents", s.authenticated(s.handleListAgents))
 		s.mux.HandleFunc("GET /api/v1/agents/{agentId}", s.authenticated(s.handleGetAgent))
 		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/capabilities", s.authenticated(s.handleListAgentCapabilities))
+		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/grants", s.authenticated(s.handleAgentGrants))
+		s.mux.HandleFunc("PATCH /api/v1/agents/{agentId}/grants", s.mutating(s.handleAgentGrants))
 		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/capabilities", s.mutating(s.handleSetAgentCapabilities))
 		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/revoke", s.mutating(s.handleRevokeAgent))
 		if s.cfg.AgentAuth != nil {

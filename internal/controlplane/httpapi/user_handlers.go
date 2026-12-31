@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
@@ -29,17 +28,14 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, actx ap
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	if strings.TrimSpace(r.Header.Get(idempotencyKeyHeader)) == "" {
-		problem(w, r, app.NewAuthError(app.AuthCodeIdempotencyKeyRequired, "an Idempotency-Key header is required for a create"))
-		return
-	}
-	raw, err := readBody(w, r, s.cfg.MaxBodyBytes)
+	var request generated.UserCreate
+	key, digest, err := s.readGrantChange(w, r, &request)
 	if err != nil {
 		problem(w, r, err)
 		return
 	}
-	var request generated.UserCreate
-	if err := decodeBody(raw, &request); err != nil {
+	scopes, err := grantScopes(request.Scopes)
+	if err != nil {
 		problem(w, r, err)
 		return
 	}
@@ -57,8 +53,9 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, actx a
 		Email:             email,
 		Role:              domain.Role(request.Role),
 		TemporaryPassword: temporary,
-		IdempotencyKey:    r.Header.Get(idempotencyKeyHeader),
-		RequestHash:       bodyDigest(raw),
+		Scopes:            scopes,
+		IdempotencyKey:    key,
+		RequestHash:       digest,
 	})
 	if err != nil {
 		problem(w, r, err)

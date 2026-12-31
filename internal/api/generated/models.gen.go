@@ -186,6 +186,27 @@ const (
 	AgentCredentialStatusRevoked AgentCredentialStatus = "revoked"
 )
 
+// AgentGrants is the generated Go form of the `AgentGrants` schema.
+// Stored grants may include dormant permissions. Read capabilities for effective grants. A replay reports the original stored snapshot.
+type AgentGrants struct {
+	// Permission identifiers from the FleetOps permission catalog.
+	AgentID             AgentIdentityID `json:"agent_id"`
+	Version             int64           `json:"version"`
+	Scopes              []ResourceScope `json:"scopes"`
+	Permissions         []string        `json:"permissions"`
+	PermissionsExplicit bool            `json:"permissions_explicit"`
+	ScopesExplicit      bool            `json:"scopes_explicit"`
+}
+
+// AgentGrantsPatch is the generated Go form of the `AgentGrantsPatch` schema.
+// Replace supplied sets atomically. Empty arrays revoke all entries in that set. Omitted sets remain unchanged.
+type AgentGrantsPatch struct {
+	// Permission identifiers from the FleetOps permission catalog.
+	ExpectedVersion int64           `json:"expected_version"`
+	Scopes          []ResourceScope `json:"scopes,omitzero"`
+	Permissions     []string        `json:"permissions,omitzero"`
+}
+
 // AgentIdentity is the generated Go form of the `AgentIdentity` schema.
 // Device-specific Agent identity. The private key never leaves the Agent and is
 // never part of any API payload. The Control Plane stores only public key material
@@ -3191,12 +3212,14 @@ type User struct {
 // Administrator-created account. Self-registration does not exist. When the temporary
 // password is omitted the server generates one and returns it exactly once.
 type UserCreate struct {
+	// Initial grants committed with the account. Omission requests instance access. An empty array grants no scope.
 	// Optional one-time password chosen by the administrator.
-	Username          string   `json:"username"`
-	DisplayName       string   `json:"display_name"`
-	Email             *string  `json:"email,omitempty"`
-	Role              UserRole `json:"role"`
-	TemporaryPassword *string  `json:"temporary_password,omitempty"`
+	Username          string          `json:"username"`
+	DisplayName       string          `json:"display_name"`
+	Email             *string         `json:"email,omitempty"`
+	Role              UserRole        `json:"role"`
+	Scopes            []ResourceScope `json:"scopes,omitzero"`
+	TemporaryPassword *string         `json:"temporary_password,omitempty"`
 }
 
 // UserCreated is the generated Go form of the `UserCreated` schema.
@@ -3252,6 +3275,21 @@ const (
 	UserRoleOperator UserRole = "operator"
 	UserRoleViewer   UserRole = "viewer"
 )
+
+// UserScopes is the generated Go form of the `UserScopes` schema.
+// Stored grants without scope expansion or implicit defaults. Compare versions only for equality.
+type UserScopes struct {
+	UserID  UserID          `json:"user_id"`
+	Version int64           `json:"version"`
+	Scopes  []ResourceScope `json:"scopes"`
+}
+
+// UserScopesPatch is the generated Go form of the `UserScopesPatch` schema.
+// Replace all scopes. An empty array clears access. The last active instance Owner must retain instance scope.
+type UserScopesPatch struct {
+	ExpectedVersion int64           `json:"expected_version"`
+	Scopes          []ResourceScope `json:"scopes"`
+}
 
 // UserStatus is the generated Go form of the `UserStatus` enum.
 // Account lifecycle. Only `active` accounts may authenticate. `disabled` keeps the row so

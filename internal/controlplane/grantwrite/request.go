@@ -142,6 +142,9 @@ func validationError(field, detail string) *app.AuthError {
 // ValidateScopes rejects duplicate or malformed scopes without silently
 // narrowing a mixed batch.
 func ValidateScopes(scopes []domain.ResourceScope) error {
+	if len(scopes) > 64 {
+		return validationError("scopes", "at most 64 scopes may be assigned")
+	}
 	seen := make(map[domain.ResourceScope]bool, len(scopes))
 	for _, scope := range scopes {
 		if seen[scope] {

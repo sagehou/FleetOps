@@ -267,7 +267,9 @@ function renderGoStruct(bundle, schemaName, node) {
     if (!isRequired && !isContainer && !nullable) {
       goType = `*${goType}`;
     }
-    const omitempty = isRequired ? '' : ',omitempty';
+    // With omitzero a nil slice is omitted but an explicit [] survives a round trip.
+    const preserveEmpty = prop['x-fleetops-preserve-empty'] === true && goType.startsWith('[]');
+    const omitempty = isRequired ? '' : preserveEmpty ? ',omitzero' : ',omitempty';
     // A field that merely references a named schema inherits that type's documentation, so
     // repeating it here would duplicate the same paragraph across every use site.
     const docLines = refName ? [] : normalizeDoc(prop.description);

@@ -176,6 +176,33 @@ export interface AgentCredentialRevoke {
 export type AgentCredentialStatus = "active" | "revoked";
 
 /**
+ * Stored grants may include dormant permissions. Read capabilities for effective grants. A replay reports the original stored snapshot.
+ */
+export interface AgentGrants {
+  agent_id: AgentIdentityId;
+  version: number;
+  scopes: ResourceScope[];
+  /**
+   * Permission identifiers from the FleetOps permission catalog.
+   */
+  permissions: string[];
+  permissions_explicit: boolean;
+  scopes_explicit: boolean;
+}
+
+/**
+ * Replace supplied sets atomically. Empty arrays revoke all entries in that set. Omitted sets remain unchanged.
+ */
+export interface AgentGrantsPatch {
+  expected_version: number;
+  scopes?: ResourceScope[] | undefined;
+  /**
+   * Permission identifiers from the FleetOps permission catalog.
+   */
+  permissions?: string[] | undefined;
+}
+
+/**
  * Device-specific Agent identity. The private key never leaves the Agent and is
  * never part of any API payload. The Control Plane stores only public key material
  * and salted fingerprints.
@@ -3300,6 +3327,10 @@ export interface UserCreate {
   email?: string | undefined;
   role: UserRole;
   /**
+   * Initial grants committed with the account. Omission requests instance access. An empty array grants no scope.
+   */
+  scopes?: ResourceScope[] | undefined;
+  /**
    * Optional one-time password chosen by the administrator.
    */
   temporary_password?: string | undefined;
@@ -3359,6 +3390,23 @@ export interface UserResetResult {
  * they are persisted and audited values.
  */
 export type UserRole = "owner" | "admin" | "operator" | "viewer";
+
+/**
+ * Stored grants without scope expansion or implicit defaults. Compare versions only for equality.
+ */
+export interface UserScopes {
+  user_id: UserId;
+  version: number;
+  scopes: ResourceScope[];
+}
+
+/**
+ * Replace all scopes. An empty array clears access. The last active instance Owner must retain instance scope.
+ */
+export interface UserScopesPatch {
+  expected_version: number;
+  scopes: ResourceScope[];
+}
 
 /**
  * Account lifecycle. Only `active` accounts may authenticate. `disabled` keeps the row so
@@ -3724,6 +3772,7 @@ export type ApiOperationId =
   | "downloadSkill"
   | "getAgent"
   | "getAgentConfig"
+  | "getAgentGrants"
   | "getAuthSession"
   | "getAuthSetupStatus"
   | "getCapabilities"
@@ -3742,6 +3791,7 @@ export type ApiOperationId =
   | "getSkill"
   | "getSkillClientPackage"
   | "getTask"
+  | "getUserScopes"
   | "getVersion"
   | "installSkill"
   | "issueOAuthAccessToken"
@@ -3771,6 +3821,8 @@ export type ApiOperationId =
   | "logoutAuthSession"
   | "queryNodeLogs"
   | "regenerateRecoveryCodes"
+  | "replaceAgentGrants"
+  | "replaceUserScopes"
   | "reportTaskProgress"
   | "reportTaskResult"
   | "resetNodeTelemetryBaselines"
@@ -3846,6 +3898,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "downloadSkill", method: "GET", path: "/api/v1/skills/{name}/download", tag: "skills", deprecated: false },
   { operationId: "getAgent", method: "GET", path: "/api/v1/agents/{agentId}", tag: "agents", deprecated: false },
   { operationId: "getAgentConfig", method: "GET", path: "/api/v1/agent/config", tag: "agents", deprecated: false },
+  { operationId: "getAgentGrants", method: "GET", path: "/api/v1/agents/{agentId}/grants", tag: "agents", deprecated: false },
   { operationId: "getAuthSession", method: "GET", path: "/api/v1/auth/session", tag: "auth", deprecated: false },
   { operationId: "getAuthSetupStatus", method: "GET", path: "/api/v1/auth/setup/status", tag: "auth", deprecated: false },
   { operationId: "getCapabilities", method: "GET", path: "/api/v1/capabilities", tag: "meta", deprecated: false },
@@ -3864,6 +3917,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getSkill", method: "GET", path: "/api/v1/skills/{name}", tag: "skills", deprecated: false },
   { operationId: "getSkillClientPackage", method: "GET", path: "/api/v1/skills/{name}/client-package", tag: "skills", deprecated: false },
   { operationId: "getTask", method: "GET", path: "/api/v1/tasks/{taskId}", tag: "operations", deprecated: false },
+  { operationId: "getUserScopes", method: "GET", path: "/api/v1/users/{userId}/scopes", tag: "users", deprecated: false },
   { operationId: "getVersion", method: "GET", path: "/api/v1/version", tag: "meta", deprecated: false },
   { operationId: "installSkill", method: "POST", path: "/api/v1/skills", tag: "skills", deprecated: false },
   { operationId: "issueOAuthAccessToken", method: "POST", path: "/api/v1/oauth/token", tag: "agents", deprecated: false },
@@ -3893,6 +3947,8 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "logoutAuthSession", method: "POST", path: "/api/v1/auth/logout", tag: "auth", deprecated: false },
   { operationId: "queryNodeLogs", method: "POST", path: "/api/v1/nodes/{nodeId}/logs/query", tag: "logs", deprecated: false },
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
+  { operationId: "replaceAgentGrants", method: "PATCH", path: "/api/v1/agents/{agentId}/grants", tag: "agents", deprecated: false },
+  { operationId: "replaceUserScopes", method: "PATCH", path: "/api/v1/users/{userId}/scopes", tag: "users", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
   { operationId: "resetNodeTelemetryBaselines", method: "POST", path: "/api/v1/nodes/{nodeId}/telemetry/baselines/reset", tag: "telemetry", deprecated: false },
