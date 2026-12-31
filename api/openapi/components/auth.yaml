@@ -126,6 +126,7 @@ schemas:
       scopes:
         type: array
         uniqueItems: true
+        x-fleetops-preserve-empty: true
         items:
           $ref: './common.yaml#/schemas/ResourceScope'
         description: Initial grants committed with the account. Omission requests instance access. An empty array grants no scope.
@@ -861,11 +862,13 @@ schemas:
       scopes:
         type: array
         uniqueItems: true
+        x-fleetops-preserve-empty: true
         items:
           $ref: './common.yaml#/schemas/ResourceScope'
       permissions:
         type: array
         uniqueItems: true
+        x-fleetops-preserve-empty: true
         items:
           type: string
         description: Permission identifiers from the FleetOps permission catalog.
