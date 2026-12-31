@@ -134,8 +134,11 @@ func TestTaskPollingRequiresStoredKey(t *testing.T) {
 	if _, _, err := identity.NewFileStore(directory).LoadOrCreate(); err != nil {
 		t.Fatalf("create test key: %v", err)
 	}
+	// The stored key now also signs task polling, so the detail advances past
+	// disabled_no_transport. Without a host executor the loop stays out of the
+	// scheduler, and reaching this detail proves the runtime built the task client.
 	reopened := openPollRuntime(t, directory, options)
-	requirePollDetail(t, reopened, "disabled_no_transport")
+	requirePollDetail(t, reopened, "disabled_no_executor")
 	if reopened.telemetryManager == nil {
 		t.Fatal("stored telemetry transport was not configured")
 	}

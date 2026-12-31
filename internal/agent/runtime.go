@@ -109,9 +109,11 @@ type Options struct {
 	// Rotation enables automatic Agent key rotation when its Client is set. The runtime fills
 	// the identity identifiers from durable state when it builds the signed transport.
 	Rotation *RotationOptions
-	// TaskClient is the signed Agent transport the task polling loop claims through. It is
-	// optional for the same reason as Uploader: an Agent with no signed transport cannot claim
-	// work, and must not pretend it is idle on purpose.
+	// TaskClient is the signed Agent transport the task polling loop claims through. The
+	// runtime builds it from the stored enrollment identity and key whenever it builds the
+	// stored transport, so the standalone Agent claims work without explicit injection (#169).
+	// An explicitly supplied client is preserved. An Agent with no signed transport cannot
+	// claim work, and must not pretend it is idle on purpose.
 	TaskClient telemetry.TaskClient
 	// TaskExecutor runs claimed work. Without an executor the loop claims nothing, because an
 	// Agent that takes a lease on work it cannot perform strands it until the lease expires.
@@ -565,7 +567,7 @@ func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, n
 	return nil
 }
 
-// withStoredTransport builds the signed telemetry and configuration transport from the
+// withStoredTransport builds the signed telemetry, configuration and task transport from the
 // identity and key that `fleetops-agent enroll` stored locally.
 //
 // A missing identity is normal before enrollment: the Agent still starts, reports local
@@ -624,6 +626,12 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 	}
 	if options.LogClient == nil {
 		options.LogClient = client
+	}
+	if options.TaskClient == nil {
+		// The task loop uses the same signed client as telemetry: the enrolled identity and
+		// disk key are the only credential a standalone Agent has, and an injected client
+		// keeps precedence for tests and embedders (#169).
+		options.TaskClient = client
 	}
 	if options.Rotation == nil {
 		options.Rotation = &RotationOptions{

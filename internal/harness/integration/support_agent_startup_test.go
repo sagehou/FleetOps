@@ -57,8 +57,11 @@ func exerciseAgentStartup(ctx context.Context, c *caseRecorder, binary, dir stri
 	out := bytes.TrimSpace(run("", "-check", "-allow-insecure-http"))
 	var report health.Report
 	c.NoError(json.Unmarshal(out[bytes.LastIndexByte(out, '\n')+1:], &report), "decode enrolled Agent diagnostic")
+	// The production startup builds the signed task client from the stored identity
+	// and key (#169). The --check diagnostic wires no host executor, so the loop stays
+	// disabled for the missing executor instead of the missing transport.
 	poll := report.Capabilities["task_poll"]
-	c.Require(report.State == "ok" && poll.State == "unavailable" && poll.Detail == "disabled_no_transport",
+	c.Require(report.State == "ok" && poll.State == "unavailable" && poll.Detail == "disabled_no_executor",
 		"enrolled Agent must distinguish local readiness from disabled task polling")
-	c.Step("restored Agent key passed local readiness with task_poll disabled_no_transport")
+	c.Step("restored Agent key passed local readiness with the stored task client present and task_poll disabled_no_executor")
 }

@@ -209,8 +209,8 @@ func newTaskPeer(t *testing.T) (*taskPeer, Options) {
 	}
 }
 
-// Only the test injects the stored client into the task slot. Production activation
-// requires enforcement of ADR-0011 and full startup verification (#169).
+// The runtime itself must wire the stored signed client into task polling (#169).
+// This helper never injects one, so a regression fails every stored-transport test.
 func storedTaskOptions(t *testing.T, options Options) Options {
 	t.Helper()
 	ctx := context.Background()
@@ -226,11 +226,7 @@ func storedTaskOptions(t *testing.T, options Options) Options {
 		t.Fatal(err)
 	}
 	if resolved.TaskClient == nil {
-		client, ok := resolved.Uploader.(telemetry.TaskClient)
-		if !ok {
-			t.Fatal("stored HTTP transport does not implement task delivery")
-		}
-		resolved.TaskClient = client
+		t.Fatal("withStoredTransport did not wire the signed transport into task polling")
 	}
 	return resolved
 }
@@ -301,8 +297,8 @@ func TestStoredTaskTransportPreservesExplicitClient(t *testing.T) {
 	peer, options := newTaskPeer(t)
 	ctx := context.Background()
 	disabled := openSignedTaskRuntime(t, options)
-	if disabled.taskLoop.Enabled() {
-		t.Fatal("missing executor must disable polling")
+	if disabled.taskLoop == nil || disabled.taskLoop.Enabled() {
+		t.Fatal("stored task client without an executor must keep polling disabled")
 	}
 	if err := disabled.Shutdown(ctx); err != nil {
 		t.Fatal(err)

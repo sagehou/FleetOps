@@ -23,7 +23,7 @@ import (
 )
 
 // Use the real executor and Unix helper. Only the control-plane peer and the host
-// are synthetic. The stored task transport is injected by the test.
+// are synthetic. The runtime wires the stored task transport from the enrolled key.
 func TestSignedHelperCheckpoint(t *testing.T) {
 	t.Parallel()
 	t.Run("refused before execution", func(t *testing.T) { checkHelperCheckpoint(t, helperScenario{denyProgress: true}) })

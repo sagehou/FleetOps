@@ -114,15 +114,17 @@ increment successful runs or change overall readiness or liveness.
 
 | Detail | Meaning |
 | --- | --- |
-| `disabled_no_transport` | No task client was supplied. A working telemetry client alone does not enable task polling. |
-| `disabled_no_identity` | A task client is present but the local enrollment record is missing. |
-| `disabled_no_executor` | An enrolled Agent has a task client but no executor. |
+| `disabled_no_transport` | No signed task client exists: the Agent is not enrolled, no Control Plane URL is known, or a caller injected telemetry transports without one. |
+| `disabled_no_identity` | An explicitly supplied task client is present but the local enrollment record is missing. |
+| `disabled_no_executor` | An enrolled Agent has a signed task client but no executor for its configured adapters. |
 | `enabled` | The client, identity, executor and local attempt ledger are present. |
 
 An enabled loop polls at startup. An empty response counts as a successful poll.
 Inspect the periodic `Loops` snapshot for runs and failures. The startup detail cannot
 prove queue depth, authorization or host readiness for an individual operation.
-The standalone Agent still needs task-client wiring (#169).
+The standalone Agent builds the task client from the same stored enrollment identity and
+key it uses for telemetry (#169); an explicitly injected client is preserved. A host
+without a qualifying executor stays at `disabled_no_executor` instead of claiming work.
 
 ### Task claim timeouts
 
@@ -146,7 +148,8 @@ wait plus 30 seconds. Middleware must expose the underlying writer through `Unwr
 `SetWriteDeadline`. If setting the deadline fails, the handler returns an error before leasing.
 
 These budgets apply to the configured task path. See [server-side waiting](TASK-ENGINE.md#agent-long-polling).
-The standalone Agent still needs the signed task client wired at startup (#169).
+The standalone Agent signs task requests with the stored enrollment key, the same transport
+it uses for telemetry, and the server still decides whether a claim receives work.
 
 ## Unprivileged operation
 
@@ -212,7 +215,8 @@ to the service. Both use the stored Control Plane origin unless `--server`
 overrides it, validate `--tls-mode`, and fail if the identity key cannot be
 loaded. The diagnostic closes the database without starting loops or sending
 queued reports. It does not check network reachability. An `ok` report can include `task_poll` with
-`disabled_no_transport` when the process has no task client.
+`disabled_no_transport` for an unenrolled Agent and `disabled_no_executor` for an enrolled
+Agent whose diagnostic configures no executor.
 
 Enrollment and signed delivery accept a bare HTTPS origin. Omit credentials,
 paths, queries and fragments. Only a loopback IP or `localhost` can use HTTP,
