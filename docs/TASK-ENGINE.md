@@ -511,15 +511,18 @@ refresh hint for a malformed URL escape in the cursor value.
 Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
 `CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
 A `claimed` task is cancelled immediately (`permission_revoked -> cancelled`); a `running` task moves
-to `cancelling` (`permission_revoked -> cancelling`) and is confirmed by the Agent. An `approved`
-task is not bound to an Agent before a claim, but a task that directly targets the revoked Agent's
-node is cancelled too: enrollment allows one active identity per node, so no other active Agent can
-claim it and leaving it would only strand it until the TTL. Approved tasks targeting a node group or
-the whole instance are left claimable by another node's Agent.
+to `cancelling` (`permission_revoked -> cancelling`) and is confirmed by the Agent.
+
+For unclaimed approved work, a direct node target selects candidates for review.
+Keep the task only if the creator still has authority and another active Agent
+can claim it with the exact operation grants and scope over every target. A
+partial match on a second node is insufficient. Group-only and instance-only
+targets remain outside this direct-node scan.
 
 The identity and key revocation commit first. The Task Engine then drains both
-eligible sets in one write transaction. Each transition removes its row from the
-selection, so reading the first remaining page also handles tied creation times.
+eligible sets in one write transaction. The scan advances by creation time and
+task ID so it can retain a full page and still reach later tasks with tied times.
+The transaction caches current grants for the creators and Agents it examines.
 State and audit roll back together on failure, with zero committed transitions
 reported and no task change notifications. Retrying the explicit revocation after
 a restart uses the stored revocation time and leaves later approvals untouched.
@@ -532,7 +535,8 @@ The administrative user PATCH stages task changes inside the account transaction
 before bulk Agent revocation. The creator can be the user or any Agent owned by
 that user. Their work and all work leased to their Agents are affected regardless
 of target. Other creators' unclaimed work is affected only if a direct node target
-belongs to an identity being revoked in this transaction. Previously revoked
+belongs to an identity being revoked in this transaction and no fully authorized
+replacement can execute it. The same eligibility check applies here. Previously revoked
 identities do not select replacement work by node. A group or instance alone
 does not identify a particular executor.
 
