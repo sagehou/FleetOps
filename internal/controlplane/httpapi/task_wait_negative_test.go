@@ -2,10 +2,12 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,10 +36,16 @@ type waitClaimDenialResult struct {
 	err    error
 }
 
+type waitClaimOutcome struct {
+	store    *sqlitestore.Store
+	task     domain.Task
+	response waitClaimDenialResult
+}
+
 // runWaitClaimDenial waits until AgentRefresh proves the signed claim entered the
 // wait loop, changes real SQLite state and submits claimable work while the refresh
 // is gated, then checks the poll is denied without creating a lease or attempt.
-func runWaitClaimDenial(t *testing.T, tc waitClaimDenialCase) {
+func runWaitClaimDenial(t *testing.T, tc waitClaimDenialCase) waitClaimOutcome {
 	t.Helper()
 	waiting := make(chan struct{})
 	release := make(chan struct{})
@@ -155,6 +163,7 @@ func runWaitClaimDenial(t *testing.T, tc waitClaimDenialCase) {
 	if _, err := store.Tasks().TaskForAgent(ctx, routeAgentID, routeNow); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("expected no held lease, got error %v", err)
 	}
+	return waitClaimOutcome{store: store, task: task, response: got}
 }
 
 // Snapshot permissions explicitly so a change to capabilities or scopes cannot
@@ -176,6 +185,74 @@ func setWaitGrants(ctx context.Context, server *taskRouteServer, operator app.Ac
 		return fmt.Errorf("effective scope = %v, want %v", view.EffectiveScope, scope)
 	}
 	return nil
+}
+
+func setWaitUnitWriteGrants(ctx context.Context, server *taskRouteServer, operator app.Actor, scope domain.ResourceScope, write bool) error {
+	operator.Role = domain.RoleOwner
+	permissions := []domain.Permission{
+		domain.PermissionResourcesRead,
+		domain.PermissionTasksOperate,
+		domain.PermissionNodesOperate,
+	}
+	if write {
+		permissions = append(permissions, domain.PermissionSystemdUnitWrite)
+	}
+	view, err := server.agents.SetGrants(ctx, operator, routeAgentID, app.AgentGrantInput{
+		Permissions: permissions,
+		Scopes:      []domain.ResourceScope{scope},
+	})
+	if err != nil {
+		return err
+	}
+	if len(view.EffectiveScope) != 1 || view.EffectiveScope[0] != scope {
+		return fmt.Errorf("unit-write update changed the node scope: %v", view.EffectiveScope)
+	}
+	if len(view.EffectivePermissions) != len(permissions) {
+		return fmt.Errorf("effective permissions = %v, want %d entries", view.EffectivePermissions, len(permissions))
+	}
+	for _, permission := range permissions {
+		if !slices.Contains(view.EffectivePermissions, permission) {
+			return fmt.Errorf("unit-write update dropped %q", permission)
+		}
+	}
+	keptCapability := false
+	for _, capability := range view.Capabilities {
+		if capability.Kind == contract.AgentCapabilityKindSystemdLifecycle {
+			keptCapability = true
+			break
+		}
+	}
+	if !keptCapability {
+		return fmt.Errorf("unit-write update dropped systemd_lifecycle capability")
+	}
+	return nil
+}
+
+func TestClaimWaitUnitWriteRemovalDeniesWithoutLease(t *testing.T) {
+	t.Parallel()
+	local := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: routeNodeID}
+	outcome := runWaitClaimDenial(t, waitClaimDenialCase{
+		key: "wait-unit-write-removed",
+		prepare: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
+			return setWaitUnitWriteGrants(ctx, server, operator, local, true)
+		},
+		change: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
+			return setWaitUnitWriteGrants(ctx, server, operator, local, false)
+		},
+	})
+	if outcome.response.status != http.StatusForbidden {
+		t.Fatalf("wait claim after unit-write removal = %d, want 403 (body %s)",
+			outcome.response.status, outcome.response.body)
+	}
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(outcome.response.body), &problem); err != nil ||
+		problem.Code != app.AuthCodePermissionDenied {
+		t.Fatalf("wait claim problem code = %q err=%v, want %s", problem.Code, err, app.AuthCodePermissionDenied)
+	}
+	assertSingleRedactedAgentDenial(t, t.Context(), outcome.store, outcome.response.body,
+		[]domain.ResourceScope{local}, outcome.task.ID)
 }
 
 func TestClaimWaitGrantRevocationDeniesWithoutLease(t *testing.T) {
