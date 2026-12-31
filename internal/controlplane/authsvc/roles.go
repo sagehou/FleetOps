@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/grantwrite"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
@@ -118,6 +119,7 @@ func (s *Service) UpdateRole(ctx context.Context, actx app.AuthContext, id domai
 	if len(updated.Description) > 512 {
 		return domain.CustomRole{}, fieldError("description", errors.New("description must be at most 512 characters"))
 	}
+	ctx = grantwrite.WithChangeID(ctx, newID())
 	err = s.cfg.ChangeGrantsTx.Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, updated.Permissions); err != nil {
 			return err
@@ -129,7 +131,7 @@ func (s *Service) UpdateRole(ctx context.Context, actx app.AuthContext, id domai
 		if err := repos.RBAC().UpdateCustomRole(ctx, updated); err != nil {
 			return err
 		}
-		removed, err := pruneHostWrites(ctx, repos, owners...)
+		removed, err := s.pruneHostWrites(ctx, repos, actx, owners...)
 		if err != nil {
 			return err
 		}
@@ -140,6 +142,8 @@ func (s *Service) UpdateRole(ctx context.Context, actx app.AuthContext, id domai
 				"role_name":   updated.Name,
 				"permissions": permissionStrings(updated.Permissions),
 
+				"grant_change_id":           grantwrite.ChangeID(ctx),
+				"reason_code":               "role_updated",
 				"removed_host_write_grants": removed,
 			})
 	})
@@ -163,6 +167,7 @@ func (s *Service) ArchiveRole(ctx context.Context, actx app.AuthContext, id doma
 		return mapStoreError(err)
 	}
 	now := s.now()
+	ctx = grantwrite.WithChangeID(ctx, newID())
 	return mapStoreError(s.cfg.ChangeGrantsTx.Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, nil); err != nil {
 			return err
@@ -174,13 +179,20 @@ func (s *Service) ArchiveRole(ctx context.Context, actx app.AuthContext, id doma
 		if err := repos.RBAC().ArchiveCustomRole(ctx, id, now); err != nil {
 			return err
 		}
-		removed, err := pruneHostWrites(ctx, repos, owners...)
+		removed, err := s.pruneHostWrites(ctx, repos, actx, owners...)
 		if err != nil {
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionRoleArchived,
 			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
-			map[string]any{"role_id": role.ID, "role_name": role.Name, "removed_host_write_grants": removed})
+			map[string]any{
+				"role_id":   role.ID,
+				"role_name": role.Name,
+
+				"grant_change_id":           grantwrite.ChangeID(ctx),
+				"reason_code":               "role_archived",
+				"removed_host_write_grants": removed,
+			})
 	}))
 }
 
@@ -199,6 +211,7 @@ func (s *Service) AssignCustomRole(
 		return domain.User{}, app.NewAuthError(app.AuthCodeConflict, "an account cannot change its own custom roles")
 	}
 	now := s.now()
+	ctx = grantwrite.WithChangeID(ctx, newID())
 	err := s.cfg.ChangeGrantsTx.Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		caller, target, err := s.managedAccount(ctx, repos, actx, userID, domain.PermissionRolesManage)
 		if err != nil {
@@ -227,7 +240,7 @@ func (s *Service) AssignCustomRole(
 		if err := repos.RBAC().SetUserCustomRoles(ctx, userID, roleIDs, actx.User.ID, now); err != nil {
 			return err
 		}
-		removed, err := pruneHostWrites(ctx, repos, ownerCeiling{userID: userID, permissions: target.Permissions})
+		removed, err := s.pruneHostWrites(ctx, repos, actx, ownerCeiling{userID: userID, permissions: target.Permissions})
 		if err != nil {
 			return err
 		}
@@ -239,6 +252,8 @@ func (s *Service) AssignCustomRole(
 				"role_name": role.Name,
 				"assigned":  assigned,
 
+				"grant_change_id":           grantwrite.ChangeID(ctx),
+				"reason_code":               "role_binding_changed",
 				"removed_host_write_grants": removed,
 			})
 	})

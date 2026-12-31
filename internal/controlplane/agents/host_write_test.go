@@ -296,7 +296,26 @@ func TestAgentHostWriteSnapshotIsolation(t *testing.T) {
 		if _, err := f.agents.SetGrants(f.ctx, f.actor, agent.ID, app.AgentGrantInput{Permissions: write}); err != nil {
 			t.Fatal(err)
 		}
+		before, _, err := f.store.RBAC().AgentGrantVersion(f.ctx, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		replace([]domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}})
+		after, _, err := f.store.RBAC().AgentGrantVersion(f.ctx, agent.ID)
+		if err != nil || after <= before {
+			t.Fatalf("capability pruning revision %d -> %d: %v", before, after, err)
+		}
+		var linked int
+		err = f.store.Database().Reader().QueryRowContext(f.ctx, `SELECT count(*) FROM audit_events
+			WHERE action = ? AND json_extract(detail, '$.agent_id') = ?
+			AND json_extract(detail, '$.owner_id') = ?
+			AND json_extract(detail, '$.reason_code') = 'capabilities_replaced'
+			AND length(json_extract(detail, '$.grant_change_id')) > 0
+			AND json_extract(detail, '$.version_before') = ? AND json_extract(detail, '$.version_after') = ?`,
+			domain.AuditActionAgentGrantsChanged, agent.ID, f.actor.Principal.ID, before, after).Scan(&linked)
+		if err != nil || linked != 1 {
+			t.Fatalf("capability pruning audit count = %d: %v", linked, err)
+		}
 		replace(hostWriteAllCapabilities())
 		current, err := f.agents.ResolveAgentActor(f.ctx, agent.ID)
 		if err != nil {

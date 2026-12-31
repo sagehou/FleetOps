@@ -925,11 +925,20 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 	if s.tasks == nil {
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
 	}
+	changeID, err := s.newID()
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	ctx = grantwrite.WithChangeID(ctx, changeID)
 	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := verifyGrantChange(ctx, repos, actor, agent, derived, targets, nil); err != nil {
 			return err
 		}
 		current, err := repos.Agents().GetAgentIdentity(ctx, agent.ID)
+		if err != nil {
+			return err
+		}
+		before, _, err := repos.RBAC().AgentGrantVersion(ctx, current.ID)
 		if err != nil {
 			return err
 		}
@@ -941,7 +950,11 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 		if err := repos.Agents().SetAgentCapabilities(ctx, agent.ID, normalized, actor.Principal.ID, now); err != nil {
 			return err
 		}
-		return s.appendCapabilitiesAudit(ctx, repos, actor, current, normalized, removed, now)
+		after, _, err := repos.RBAC().AgentGrantVersion(ctx, current.ID)
+		if err != nil {
+			return err
+		}
+		return s.appendCapabilitiesAudit(ctx, repos, actor, current, normalized, removed, before, after, now)
 	})
 	if err != nil {
 		return app.CapabilityView{}, mapStoreError(err)
@@ -950,7 +963,7 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 }
 
 // appendCapabilitiesAudit records one capability replacement in the shared chain.
-func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, agent domain.AgentIdentity, capabilities []domain.AgentCapability, removed int, now domain.Timestamp) error {
+func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, agent domain.AgentIdentity, capabilities []domain.AgentCapability, removed int, before, after int64, now domain.Timestamp) error {
 	eventID, err := s.newID()
 	if err != nil {
 		return err
@@ -985,6 +998,11 @@ func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence
 		},
 		Detail: map[string]any{
 			"agent_id":                  agent.ID,
+			"owner_id":                  agent.OwningUserID,
+			"grant_change_id":           grantwrite.ChangeID(ctx),
+			"reason_code":               "capabilities_replaced",
+			"version_before":            before,
+			"version_after":             after,
 			"capabilities":              kinds,
 			"removed_host_write_grants": removed,
 		},

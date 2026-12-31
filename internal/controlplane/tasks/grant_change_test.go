@@ -9,6 +9,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/auth"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -259,7 +260,11 @@ func grantManager(t *testing.T, h *harness) (*authsvc.Service, app.AuthContext) 
 	}
 	owner.User.Permissions = current.Permissions
 	owner.EffectiveScopes = current.Scopes
-	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: h.store, Clock: h.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, Audit: auditService, ChangeGrantsTx: h.engine.ChangeGrantsTx})
 	if err != nil {
 		t.Fatal(err)
 	}

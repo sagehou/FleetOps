@@ -242,6 +242,9 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 	}
 
 	now := s.now()
+	if patch.Role != nil {
+		ctx = grantwrite.WithChangeID(ctx, newID())
+	}
 	var notifyTasks func()
 	write := s.store.WriteTx
 	if patch.Role != nil && (patch.Status == nil || *patch.Status != domain.UserStatusDisabled) {
@@ -320,11 +323,13 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 			if err := repos.Auth().SetRole(ctx, userID, *patch.Role, actx.User.ID, now); err != nil {
 				return err
 			}
-			removed, err := pruneHostWrites(ctx, repos, ownerCeiling{userID: userID, permissions: target.Permissions})
+			removed, err := s.pruneHostWrites(ctx, repos, actx, ownerCeiling{userID: userID, permissions: target.Permissions})
 			if err != nil {
 				return err
 			}
 			detail["role"] = string(*patch.Role)
+			detail["grant_change_id"] = grantwrite.ChangeID(ctx)
+			detail["reason_code"] = "preset_role_changed"
 			detail["removed_host_write_grants"] = removed
 		}
 		if patch.Status != nil {
