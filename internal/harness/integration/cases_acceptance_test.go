@@ -901,17 +901,17 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		*initialScope.Scopes[0].ScopeID != viewerNode {
 		fail("viewer must start with only the enrolled node: status=%d err=%v", status, err)
 	}
-	revision := initialScope.Version
+	scopeVersion := initialScope.Version
 	for i, scopes := range [][]generated.ResourceScope{{}, viewerScopes} {
 		status, raw, err = browser.do(ctx, "PATCH", scopePath, generated.UserScopesPatch{
-			ExpectedVersion: revision, Scopes: scopes,
+			ExpectedVersion: scopeVersion, Scopes: scopes,
 		}, fmt.Sprintf("acceptance-viewer-scope-%d", i))
 		var changed generated.UserScopes
 		if err != nil || status != 200 || !decodeAcceptance(c, raw, &changed, "replace viewer scopes") ||
-			changed.Version <= revision || changed.Scopes == nil || len(changed.Scopes) != len(scopes) {
+			changed.Version <= scopeVersion || changed.Scopes == nil || len(changed.Scopes) != len(scopes) {
 			fail("replace viewer scopes: status=%d err=%v", status, err)
 		}
-		revision = changed.Version
+		scopeVersion = changed.Version
 	}
 	viewerScopeRows, err := controlPlaneProbe.scalarInt(ctx,
 		`SELECT COUNT(*) FROM user_scopes WHERE user_id = ? AND scope_type = 'node' AND scope_id = ?`,
