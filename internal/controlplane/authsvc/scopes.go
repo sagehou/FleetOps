@@ -67,6 +67,11 @@ func (s *Service) ReplaceUserScopes(ctx context.Context, actx app.AuthContext, i
 		if target.Status != domain.UserStatusActive {
 			return app.NewAuthError(app.AuthCodeConflict, "an inactive account cannot receive grants")
 		}
+		if !domain.HasInstanceScope(scopes) {
+			if err := preserveInstanceOwner(caller, target); err != nil {
+				return err
+			}
+		}
 		if len(scopes) != 0 && (!domain.PermissionsSubset(target.Permissions, caller.Permissions) ||
 			!domain.PermissionsSubset(target.Permissions, actx.Actor(domain.TransportWeb).Permissions)) {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the target permissions exceed the administrator's permissions")

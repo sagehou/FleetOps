@@ -1077,6 +1077,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1098,6 +1101,127 @@
         }
       }
     },
+    "/api/v1/users/{userId}/scopes": {
+      "parameters": [
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/UserId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getUserScopes",
+        "tags": [
+          "users"
+        ],
+        "summary": "Read stored user scopes",
+        "description": "Requires users.manage within the caller's scope. Only Owners may manage privileged accounts.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored grant snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserScopes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "replaceUserScopes",
+        "tags": [
+          "users"
+        ],
+        "summary": "Replace stored user scopes",
+        "description": "Requires users.manage within the caller's scope. Only Owners may manage privileged accounts.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserScopesPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored grant snapshot.",
+            "headers": {
+              "Idempotency-Replayed": {
+                "$ref": "#/components/headers/IdempotencyReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserScopes"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/users/{userId}": {
       "patch": {
         "operationId": "updateUser",
@@ -1105,7 +1229,7 @@
           "users"
         ],
         "summary": "Change an account's role or lifecycle state",
-        "description": "A user cannot change their own role or status. The last active Owner cannot be demoted\nor disabled. Disabling revokes every session immediately.\n",
+        "description": "A user cannot change their own role or status. The last active instance Owner cannot be demoted\nor disabled. Disabling revokes every session immediately.\n",
         "security": [
           {
             "sessionCookie": []
@@ -2500,6 +2624,127 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agentId}/grants": {
+      "parameters": [
+        {
+          "name": "agentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getAgentGrants",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Read stored agent grants",
+        "description": "Requires agents.read and agents.manage within the caller's scope. Capabilities alone never grant host writes.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored grant snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentGrants"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "replaceAgentGrants",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Replace stored agent grants",
+        "description": "Requires agents.read and agents.manage within the caller's scope. Capabilities alone never grant host writes.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentGrantsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored grant snapshot.",
+            "headers": {
+              "Idempotency-Replayed": {
+                "$ref": "#/components/headers/IdempotencyReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentGrants"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -9006,6 +9251,16 @@
           "role": {
             "$ref": "#/components/schemas/UserRole"
           },
+          "scopes": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "x-fleetops-preserve-empty": true,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            },
+            "description": "Initial grants committed with the account. Omission requests instance access. An empty array grants no scope."
+          },
           "temporary_password": {
             "type": "string",
             "minLength": 16,
@@ -9031,6 +9286,59 @@
             "maxLength": 256,
             "x-fleetops-sensitivity": "secret",
             "description": "Returned exactly once; never readable again and never logged."
+          }
+        }
+      },
+      "UserScopes": {
+        "type": "object",
+        "description": "Stored grants without scope expansion or implicit defaults. Compare versions only for equality.",
+        "additionalProperties": false,
+        "required": [
+          "user_id",
+          "version",
+          "scopes"
+        ],
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "scopes": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
+          }
+        }
+      },
+      "UserScopesPatch": {
+        "type": "object",
+        "description": "Replace all scopes. An empty array clears access. The last active instance Owner must retain instance scope.",
+        "additionalProperties": false,
+        "required": [
+          "expected_version",
+          "scopes"
+        ],
+        "minProperties": 2,
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "scopes": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
           }
         }
       },
@@ -10338,6 +10646,85 @@
           },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "AgentGrants": {
+        "type": "object",
+        "description": "Stored grants may include dormant permissions. Read capabilities for effective grants. A replay reports the original stored snapshot.",
+        "additionalProperties": false,
+        "required": [
+          "agent_id",
+          "version",
+          "scopes",
+          "permissions",
+          "permissions_explicit",
+          "scopes_explicit"
+        ],
+        "properties": {
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "scopes": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
+          },
+          "permissions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "Permission identifiers from the FleetOps permission catalog."
+          },
+          "permissions_explicit": {
+            "type": "boolean"
+          },
+          "scopes_explicit": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AgentGrantsPatch": {
+        "type": "object",
+        "description": "Replace supplied sets atomically. Empty arrays revoke all entries in that set. Omitted sets remain unchanged.",
+        "additionalProperties": false,
+        "required": [
+          "expected_version"
+        ],
+        "minProperties": 2,
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "scopes": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "x-fleetops-preserve-empty": true,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
+          },
+          "permissions": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-fleetops-preserve-empty": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "Permission identifiers from the FleetOps permission catalog."
           }
         }
       },

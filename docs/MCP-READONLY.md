@@ -26,7 +26,9 @@ narrows the test account in temporary SQLite, then checks the original browser a
 2025 compatibility session against both the removed and retained nodes. The case
 also checks denial audits and subscription admission. It closes the authorized
 2026 stream before narrowing, so it does not exercise delivery on an open stream.
-The scope change bypasses administration because the user patch has no scope field.
+This isolated fixture directly narrows the sole Owner to exercise session rechecks.
+The management API forbids self-editing. The separate scoped-account case uses the
+management API to change a second account.
 
 The 2025-11-25 profile is served by the isolated `internal/controlplane/mcpcompat` adapter
 behind the transport's revision switch; this core still refuses that revision with `-32022`

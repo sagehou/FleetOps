@@ -740,6 +740,8 @@ paths:
             application/json:
               schema:
                 $ref: './components/auth.yaml#/schemas/UserCreated'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
         '401':
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':
@@ -753,13 +755,85 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/users/{userId}/scopes:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/UserId'
+    get:
+      operationId: getUserScopes
+      tags: [users]
+      summary: Read stored user scopes
+      description: Requires users.manage within the caller's scope. Only Owners may manage privileged accounts.
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Stored grant snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/UserScopes'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    patch:
+      operationId: replaceUserScopes
+      tags: [users]
+      summary: Replace stored user scopes
+      description: Requires users.manage within the caller's scope. Only Owners may manage privileged accounts.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/UserScopesPatch'
+      responses:
+        '200':
+          description: Stored grant snapshot.
+          headers:
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/UserScopes'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/users/{userId}:
     patch:
       operationId: updateUser
       tags: [users]
       summary: Change an account's role or lifecycle state
       description: |
-        A user cannot change their own role or status. The last active Owner cannot be demoted
+        A user cannot change their own role or status. The last active instance Owner cannot be demoted
         or disabled. Disabling revokes every session immediately.
       security:
         - sessionCookie: []
@@ -1647,6 +1721,78 @@ paths:
             application/json:
               schema:
                 $ref: './components/identity.yaml#/schemas/AgentIdentity'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/grants:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    get:
+      operationId: getAgentGrants
+      tags: [agents]
+      summary: Read stored agent grants
+      description: Requires agents.read and agents.manage within the caller's scope. Capabilities alone never grant host writes.
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Stored grant snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/AgentGrants'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    patch:
+      operationId: replaceAgentGrants
+      tags: [agents]
+      summary: Replace stored agent grants
+      description: Requires agents.read and agents.manage within the caller's scope. Capabilities alone never grant host writes.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/AgentGrantsPatch'
+      responses:
+        '200':
+          description: Stored grant snapshot.
+          headers:
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/AgentGrants'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
         '401':
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':

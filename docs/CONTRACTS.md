@@ -35,6 +35,16 @@ make contracts-test-ts    # TypeScript contract tests (Vitest)
 `contracts-verify` is the check that fails a PR which edited the YAML but forgot to regenerate.
 CI runs the same command in the `contracts / generation-drift` job.
 
+## Grant management
+
+The [management endpoints](RBAC.md#user-scope-replacement) require a human session.
+For optional arrays marked `x-fleetops-preserve-empty`, generated Go requests use
+`omitzero`. A nil slice omits the field and a non-nil empty slice sends `[]`.
+TypeScript callers omit an optional property or supply an array. Neither client should
+send null. The contracts job covers this distinction in `TestRouteContractGrantArrays`.
+The stored Agent snapshot can include dormant permissions. The capabilities endpoint
+reports effective scope and capabilities. It does not report a permission list.
+
 ## Public discovery
 
 Before login, clients can read `GET /api/v1/version` for the v1 compatibility
