@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -371,7 +372,7 @@ func tasksEngine(t *testing.T, store *sqlitestore.Store) *tasks.Service {
 
 func TestClaimReplayDenialIsAudited(t *testing.T) {
 	t.Parallel()
-	for _, source := range []string{"agent", "owner"} {
+	for _, source := range []string{"agent", "owner", "unit_write"} {
 		t.Run(source, func(t *testing.T) {
 			checkSignedClaimDenial(t, source)
 		})
@@ -422,12 +423,62 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	if err != nil || len(before) != 1 {
 		t.Fatalf("expected one live attempt: %v", err)
 	}
-	// Keep the signing key and body unchanged. The next request must see the
-	// committed grant change without resetting the authenticator or lease.
 	if source == "agent" {
 		setScopes(remote)
+	} else if source == "unit_write" {
+		// Remove only the host write from the persisted snapshot. Capability and
+		// explicit scopes stay intact, and the held lease is not cancelled first,
+		// so the retry reaches the replay authorization check on that lease.
+		if err := store.RBAC().SetAgentPermissionGrants(ctx, routeAgentID, []domain.Permission{
+			domain.PermissionResourcesRead,
+			domain.PermissionTasksOperate,
+			domain.PermissionNodesOperate,
+		}, routeUserID, routeNow); err != nil {
+			t.Fatal(err)
+		}
+		agentIdentity, err := store.Agents().GetAgentIdentity(ctx, routeAgentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keptCapability := false
+		for _, capability := range agentIdentity.Capabilities {
+			if capability.Kind == contract.AgentCapabilityKindSystemdLifecycle {
+				keptCapability = true
+				break
+			}
+		}
+		if !keptCapability {
+			t.Fatal("unit-write removal dropped the systemd_lifecycle capability")
+		}
+		scopes, err := store.RBAC().ListAgentScopeGrants(ctx, routeAgentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(scopes, []domain.ResourceScope{local, remote}) {
+			t.Fatalf("unit-write removal changed explicit scopes to %v", scopes)
+		}
+		permissions, err := store.RBAC().ListAgentPermissionGrants(ctx, routeAgentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(permissions) != 3 || slices.Contains(permissions, domain.PermissionSystemdUnitWrite) {
+			t.Fatalf("unit-write removal left permissions %v", permissions)
+		}
 	} else if err := store.Auth().SetScopes(ctx, routeUserID, []domain.ResourceScope{remote}); err != nil {
 		t.Fatal(err)
+	}
+	// A management change cancels the claim in its own transaction. The
+	// direct snapshot changes deliberately keep a live lease for replay.
+	beforeTask, err := store.Tasks().GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := contract.TaskStatusClaimed
+	if source == "agent" {
+		want = contract.TaskStatusCancelled
+	}
+	if beforeTask.Status() != want {
+		t.Fatalf("task after grant change = %s, want %s", beforeTask.Status(), want)
 	}
 	denied := postAgent(t, server, path, body)
 	var problem struct {
@@ -439,6 +490,10 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	after, err := store.Tasks().ListTaskAttempts(ctx, taskID)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("denial changed the live attempt: %v", err)
+	}
+	afterTask, err := store.Tasks().GetTask(ctx, taskID)
+	if err != nil || !reflect.DeepEqual(beforeTask, afterTask) {
+		t.Fatalf("denial changed the held task or lease: %v", err)
 	}
 	page, err := store.Audit().ListAuditEvents(ctx, persistence.AuditEventFilter{}, persistence.Page{Limit: 50})
 	if err != nil {
@@ -462,6 +517,9 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 		if source == "owner" && len(event.Target) != 0 {
 			t.Fatal("Agent retained scope beyond the owner grant")
 		}
+		if source == "unit_write" && !reflect.DeepEqual(event.Target, []domain.ResourceScope{local, remote}) {
+			t.Fatal("denial did not reflect the unchanged Agent scopes")
+		}
 		if event.Outcome != domain.AuditOutcomeDenied || event.Actor.AgentID == nil || *event.Actor.AgentID != routeAgentID ||
 			event.Detail["reason"] != "agent_403" || event.TaskID != nil || event.PlanID != nil {
 			t.Fatal("incorrect Agent denial attribution or reason")
@@ -481,6 +539,36 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	}
 	if denials != 1 {
 		t.Fatalf("recorded %d denials, want one", denials)
+	}
+}
+
+func assertSingleRedactedAgentDenial(t *testing.T, store *sqlitestore.Store, body string, wantTarget []domain.ResourceScope, taskID domain.TaskID) {
+	t.Helper()
+	action := domain.AuditActionAuthorizationDenied
+	page, err := store.Audit().ListAuditEvents(t.Context(), persistence.AuditEventFilter{Action: &action}, persistence.Page{Limit: 50})
+	if err != nil {
+		t.Fatalf("list denial audit events: %v", err)
+	}
+	if len(page.Items) != 1 || page.HasMore {
+		t.Fatalf("recorded %d denial audit events (has_more=%t), want one", len(page.Items), page.HasMore)
+	}
+	event := page.Items[0]
+	if event.Action != domain.AuditActionAuthorizationDenied || event.Outcome != domain.AuditOutcomeDenied ||
+		event.Actor.AgentID == nil || *event.Actor.AgentID != routeAgentID ||
+		event.Detail["reason"] != "agent_403" || event.TaskID != nil || event.PlanID != nil {
+		t.Fatal("incorrect Agent denial attribution or reason")
+	}
+	if !reflect.DeepEqual(event.Target, wantTarget) {
+		t.Fatalf("denial target = %v, want %v", event.Target, wantTarget)
+	}
+	detail, err := json.Marshal(event.Detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{taskID, routePlanID, routeNodeID, "systemd.unit.restart", "sha256:params", "lease_expires_at", "supported_capabilities"} {
+		if strings.Contains(body, private) || strings.Contains(string(detail), private) {
+			t.Fatalf("claim denial exposed task or request data %q", private)
+		}
 	}
 }
 

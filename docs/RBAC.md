@@ -83,6 +83,9 @@ The persisted scope types are `instance`, `node_group`, `node` and `resource`.
 - A `node_group` scope covers the group and every descendant group. Authentication expands the
   stored grant to the concrete descendant group ids before any service sees the actor, so nested
   group authorization does not depend on each handler remembering the hierarchy.
+  For an Agent, the entire stored grant must fit within the current owner's scope before
+  expansion. The management API still returns the original group IDs, so reading effective
+  access never changes the stored snapshot or its version.
 - A `node` scope covers exactly that node.
 - A `resource` scope does not widen to a node. The node-to-resource mapping belongs to Issue #40;
   until it lands a resource scope grants no node visibility, which is the fail-closed answer.
@@ -223,9 +226,11 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job requires all 35 named acceptance tests in
+Agent-route denial-audit wiring test. The job requires all 36 named acceptance tests in
 `make rbac-verify` to run and pass. The following checks cover ADR-0011.
 
+- `TestAgentGroupScopeExpandsDescendantGroups` covers nested groups, sibling isolation,
+  the unexpanded snapshot, owner scope reduction and explicit clearing.
 - `TestGrantOwnerDisabledBeforeWrite` checks that a concurrent disable leaves no grant or receipt.
 - `TestGrantRevisionUpgradeFrom0041` checks existing snapshots through upgrade and restart.
 - `TestUserScopeGrantReplayAndAccountRecovery` covers disabled accounts and late retries.

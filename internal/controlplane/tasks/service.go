@@ -1883,12 +1883,10 @@ func (s *Service) expireTask(ctx context.Context, task domain.Task, now domain.T
 //   - leased work is selected by lease owner, which is unambiguously this Agent's: a `claimed`
 //     task is cancelled immediately, and a `running` one moves to `cancelling` so the Agent can
 //     stop at a safe checkpoint and confirm;
-//   - an `approved` task is not bound to an Agent yet, but a task that *directly targets the
-//     revoked Agent's node* has no other active Agent that could claim it - the enrollment rule
-//     allows one active identity per node - so leaving it claimable would only strand it until its
-//     TTL. Those tasks are cancelled too, but only ones that already existed when the identity was
-//     revoked: a task approved later may belong to a replacement Agent on the same node. Group- and
-//     instance-targeted approved tasks are left alone: another node's Agent may still execute them.
+//   - direct-node targets identify unbound candidates, not exclusive ownership.
+//     Keep the task if its creator remains authorized and another active Agent
+//     covers the entire operation and all targets. The revocation cutoff still
+//     protects work approved for a later replacement.
 func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "permission_revoked"
@@ -1920,7 +1918,11 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 	var changed []domain.Task
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		var drainErr error
-		changed, drainErr = s.revokeTasksTx(ctx, repos, filters, now, reason)
+		view := newGrantView(ctx, repos)
+		// A direct revocation call may precede the identity status change.
+		// Never count the affected identity as its own replacement.
+		view.agents[agentID] = claimSnapshot{}
+		changed, drainErr = s.revokeTasksTx(view, filters, now, reason)
 		return drainErr
 	})
 	if err != nil {
@@ -1941,7 +1943,7 @@ func (s *Service) RevokeUserTasksTx(ctx context.Context, repos persistence.Repos
 			contract.TaskStatusApproved, contract.TaskStatusClaimed, contract.TaskStatusRunning,
 		},
 	}
-	changed, err := s.revokeTasksTx(ctx, repos, []persistence.TaskFilter{filter}, now, "owner_disabled")
+	changed, err := s.revokeTasksTx(newGrantView(ctx, repos), []persistence.TaskFilter{filter}, now, "owner_disabled")
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1955,31 +1957,49 @@ func (s *Service) notifyRevocations(ctx context.Context, changed []domain.Task) 
 	}
 }
 
-func (s *Service) revokeTasksTx(ctx context.Context, repos persistence.Repositories, filters []persistence.TaskFilter, now domain.Timestamp, reason string) ([]domain.Task, error) {
+func (s *Service) revokeTasksTx(view *grantView, filters []persistence.TaskFilter, now domain.Timestamp, reason string) ([]domain.Task, error) {
+	ctx, repos := view.ctx, view.repos
 	var changed []domain.Task
 	for _, filter := range filters {
-		// Every transition removes its row from this filter. Read the first
-		// remaining page in this transaction, even when timestamps tie.
+		// A whole page may be retained. Advance by the immutable (created_at, id)
+		// cursor even when no row on the current page changed.
+		page := persistence.Page{Limit: persistence.MaxPageLimit}
 		for {
-			page, err := repos.Tasks().ListTasks(ctx, filter, persistence.Page{Limit: persistence.MaxPageLimit})
+			batch, err := repos.Tasks().ListTasks(ctx, filter, page)
 			if err != nil {
 				return nil, err
 			}
-			if page.HasMore && len(page.Items) == 0 {
-				return nil, errors.New("task revocation made no progress")
-			}
-			for _, task := range page.Items {
+			for _, task := range batch.Items {
 				if filter.AgentID != nil && (task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != *filter.AgentID) {
 					return nil, errors.New("task lease owner does not match the revoked Agent")
+				}
+				if task.ClaimedByAgentID == nil {
+					// List rows omit steps. The full record is required to check
+					// the exact operation grant of every possible executor.
+					full, err := repos.Tasks().GetTask(ctx, task.ID)
+					if err != nil {
+						return nil, err
+					}
+					current, err := view.authority(full)
+					if err != nil {
+						return nil, err
+					}
+					if current.creator && current.executor {
+						continue
+					}
 				}
 				if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
 					return nil, err
 				}
 				changed = append(changed, task)
 			}
-			if !page.HasMore {
+			if !batch.HasMore {
 				break
 			}
+			if len(batch.Items) == 0 || batch.NextCursor == "" || batch.NextCursor == page.Cursor {
+				return nil, errors.New("task revocation made no progress")
+			}
+			page.Cursor = batch.NextCursor
 		}
 	}
 	return changed, nil
