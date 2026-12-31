@@ -68,9 +68,12 @@ func TestAgentGroupScopeExpandsDescendantGroups(t *testing.T) {
 	}
 	requireAgentScopes(t, "management snapshot", snapshot.Scopes, []domain.ResourceScope{parentScope})
 
+	if effective.OwningUserID == nil || *effective.OwningUserID == "" {
+		t.Fatal("resolved Agent has no owner")
+	}
 	// Narrowing the owning account below the Agent's stored grant must fail
 	// closed instead of clipping the grant to the remaining child subtree.
-	if err := f.store.Auth().SetScopes(ctx, agent.OwningUserID, []domain.ResourceScope{
+	if err := f.store.Auth().SetScopes(ctx, *effective.OwningUserID, []domain.ResourceScope{
 		{Type: contract.ScopeTypeNodeGroup, ID: child},
 	}); err != nil {
 		t.Fatalf("narrow owner scope: %v", err)
@@ -87,7 +90,7 @@ func TestAgentGroupScopeExpandsDescendantGroups(t *testing.T) {
 		t.Fatalf("effective scope after owner ceiling narrowed = %v, err = %v", deniedView.EffectiveScope, err)
 	}
 
-	if err := f.store.Auth().SetScopes(ctx, agent.OwningUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+	if err := f.store.Auth().SetScopes(ctx, *effective.OwningUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
 		t.Fatalf("restore owner scope: %v", err)
 	}
 	if _, err := f.agents.SetGrants(ctx, f.actor, agent.ID, app.AgentGrantInput{
