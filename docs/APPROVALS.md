@@ -238,7 +238,8 @@ at 10:05. At that instant submission returns `403 step_up_required` and records 
 The approval lifetime stays at 30 minutes for high risk and 15 minutes for critical risk.
 
 The original decider can POST `approve` to `/api/v1/plans/{planId}/approval` again with current
-authority over every target. Only a later verification renews the execution window. An identical
+authority over every target and frozen impact resource. The same `resources.read` and
+`graph.read` requirements apply as for the original decision. Only a later verification renews the execution window. An identical
 fresh verification returns the existing approval without a new audit event. An earlier verification
 or a different method at the same instant is refused. The service reads the latest grant inside
 the write transaction, preserving any Owner override and recording one `approval.step_up` event
@@ -255,7 +256,8 @@ A Critical plan whose frozen impact snapshot still contains Unverified or Stale 
 executable. `GrantEmergencyOverride` (service-only; the frozen contract publishes no route) lets an
 **Owner** clear exactly that block once:
 
-- the caller is a human Owner with `plans.approve`, scope over every target and fresh MFA;
+- the caller is a human Owner with `plans.approve`, fresh MFA, `resources.read` and
+  `graph.read` over all targets, frozen resources, paths and both endpoints of every blocked edge;
 - the plan is Critical, approved, unbound, unexpired and not superseded;
 - the requested `plan_id`/`plan_fingerprint` match the row (a client-supplied binding is never
   widened), the reason is 8..1024 characters, and the cleared list is exactly the plan's uncertain

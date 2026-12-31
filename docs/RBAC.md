@@ -229,8 +229,9 @@ account-deactivation revocation test, the unresolved-capability fail-closed case
 Agent-route denial-audit wiring test. The job requires all 37 named acceptance tests in
 `make rbac-verify` to run and pass. The following checks cover ADR-0011.
 
-- `TestGrantRouteRevokesAcrossPages` verifies mixed-scope denial, 201 task cancellations,
-  unaffected work from a second account and replay through the administrator HTTP route.
+- `TestGrantRouteRevokesAcrossPages` verifies mixed-scope denial, 201 user and 201 Agent task cancellations,
+  frozen dependencies, second-page audit rollback, post-commit notifications, unaffected work
+  from a second account and replay through the administrator HTTP route.
 - `TestAgentGroupScopeExpandsDescendantGroups` covers nested groups, sibling isolation,
   the unexpanded snapshot, owner scope reduction and explicit clearing.
 - `TestGrantOwnerDisabledBeforeWrite` checks that a concurrent disable leaves no grant or receipt.

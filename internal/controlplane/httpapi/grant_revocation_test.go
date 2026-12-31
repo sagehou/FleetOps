@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -175,14 +177,15 @@ func TestGrantRouteRevokesAcrossPages(t *testing.T) {
 		t.Fatalf("replay appended audits: %d -> %d", auditAfterClear, got)
 	}
 	assertGrantRevocationState(t, f, want)
+	exerciseAgentImpactRevocation(t, f, want)
 }
 
 func grantMutationAudits(t *testing.T, f *grantRouteFixture) int {
 	t.Helper()
 	var count int
 	if err := f.store.Database().Reader().QueryRowContext(context.Background(),
-		`SELECT count(*) FROM audit_events WHERE action IN (?, ?)`,
-		domain.AuditActionUserUpdated, domain.AuditActionTaskTransitioned).Scan(&count); err != nil {
+		`SELECT count(*) FROM audit_events WHERE action IN (?, ?, ?)`,
+		domain.AuditActionUserUpdated, domain.AuditActionTaskTransitioned, domain.AuditActionAgentGrantsChanged).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	return count
@@ -200,7 +203,7 @@ func assertGrantRevocationState(t *testing.T, f *grantRouteFixture, want map[str
 		t.Fatal(err)
 	}
 	defer func() { _ = rows.Close() }()
-	seen := 0
+	seen, changes := 0, 0
 	for rows.Next() {
 		var id, status string
 		var requested, audits int
@@ -214,6 +217,7 @@ func assertGrantRevocationState(t *testing.T, f *grantRouteFixture, want map[str
 		wantRequested, wantAudits := 0, 0
 		if expected == contract.TaskStatusCancelled {
 			wantRequested, wantAudits = 1, 1
+			changes++
 		}
 		if status != string(expected) || requested != wantRequested || audits != wantAudits {
 			t.Fatalf("task %s: status=%s requested=%d audits=%d, want %s and %d",
@@ -224,7 +228,175 @@ func assertGrantRevocationState(t *testing.T, f *grantRouteFixture, want map[str
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	if f.probe.published != changes || f.probe.observed != changes {
+		t.Fatalf("expected %d notifications per sink, got %d and %d", changes, f.probe.published, f.probe.observed)
+	}
 	if seen != len(want) {
 		t.Fatalf("checked %d tasks, want %d", seen, len(want))
 	}
+}
+
+// Keep the direct node and operation grant. Only the frozen dependency on
+// the second node is lost. The two direct-only controls must remain approved.
+func exerciseAgentImpactRevocation(t *testing.T, f *grantRouteFixture, want map[string]domain.TaskStatus) {
+	t.Helper()
+	ctx := t.Context()
+	now := f.clock.Now()
+	cookies := map[string]string{"fleetops_session": f.owner.sessionCookie}
+	const path = "/api/v1/agents/" + grantRouteAgentID + "/grants"
+	const unit = "grant-route-local.service"
+	const dependent = "grant-route-dependent.service"
+	for resource, node := range map[string]string{unit: grantRouteNodeID, dependent: grantRevokeNodeID} {
+		if _, err := f.store.Database().Writer().ExecContext(ctx, `INSERT INTO resources
+			(id, kind, node_id, display_name, visibility, provenance_source, provenance_observed_at, updated_at)
+			VALUES (?, 'systemd_unit', ?, ?, 'active', 'agent_discovery', ?, ?)`,
+			resource, node, resource, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.store.Agents().SetAgentCapabilities(ctx, grantRouteAgentID, []domain.AgentCapability{
+		{Kind: contract.AgentCapabilityKindSystemdLifecycle},
+	}, grantRevokeOtherUserID, now); err != nil {
+		t.Fatal(err)
+	}
+	initial := decodeGrantAgentGrants(t, doRequest(t, f.server, http.MethodGet, path, nil, cookies, "", ""))
+	local := generated.ResourceScope{ScopeType: generated.ScopeTypeNode, ScopeID: stringPointer(grantRouteNodeID)}
+	patch := generated.AgentGrantsPatch{
+		ExpectedVersion: initial.Version,
+		Permissions:     []string{"graph.read", "resources.read", string(domain.PermissionSystemdUnitWrite)},
+		Scopes: []generated.ResourceScope{
+			local, {ScopeType: generated.ScopeTypeNode, ScopeID: stringPointer(grantRevokeNodeID)},
+		},
+	}
+	replace := func(key string) httpResult {
+		return doRequestWithKey(t, f.server, http.MethodPatch, path, patch, cookies, testOrigin, f.owner.csrf, key)
+	}
+	full := decodeGrantAgentGrants(t, replace("grant-both-nodes"))
+	err := f.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		for i := range persistence.MaxPageLimit + 1 {
+			taskID := fmt.Sprintf("e2900000-0000-4000-8000-%012d", i)
+			planID := fmt.Sprintf("f2900000-0000-4000-8000-%012d", i)
+			task, err := domain.HydrateTask(taskID, contract.TaskStatusApproved, domain.OperationSystemdRestart,
+				contract.RiskLevelHigh, domain.Principal{Kind: contract.PrincipalKindUser, ID: grantRevokeOtherUserID})
+			if err != nil {
+				return err
+			}
+			plan, err := domain.HydratePlan(planID, contract.PlanStatusApproved, task.Type, task.Risk, "pending")
+			if err != nil {
+				return err
+			}
+			step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, task.Type)
+			if err != nil {
+				return err
+			}
+			step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+			step.Parameters = []string{domain.OperationParameterResourceID}
+			step.ParametersHash, err = domain.HashParameters(map[string]any{domain.OperationParameterResourceID: unit})
+			if err != nil {
+				return err
+			}
+			plan.Steps = []domain.PlanStep{{
+				StepID: step.StepID, Operation: task.Type, FailurePolicy: step.FailurePolicy,
+				ParametersHash: step.ParametersHash, ParameterNames: step.Parameters,
+			}}
+			plan.Targets = []domain.ResourceScope{
+				{Type: contract.ScopeTypeNode, ID: grantRouteNodeID},
+				{Type: contract.ScopeTypeResource, ID: unit},
+			}
+			plan.TargetKey = domain.PlanTargetsDigest(plan.Targets)
+			plan.CreatedAt, plan.ExpiresAt, plan.CreatedBy = now, now.Add(time.Hour), task.CreatedBy
+			plan.Impact = domain.ImpactSnapshot{CapturedAt: now, IndirectlyAffected: []domain.ImpactedResource{{
+				ResourceID: dependent, Kind: contract.ResourceKindSystemdUnit, Confidence: contract.ImpactConfidenceActive,
+				Path: []domain.ResourceID{unit, dependent},
+			}}}
+			plan.ImpactProvenance = domain.PlanImpactProvenance{
+				Source: domain.PlanImpactSourceCaller, GraphVersion: domain.ImpactSnapshotDigest(plan.Impact),
+			}
+			plan.Fingerprint, err = domain.PlanFingerprint(plan)
+			if err != nil {
+				return err
+			}
+			if err := repos.Plans().CreatePlan(ctx, *plan, ""); err != nil {
+				return err
+			}
+			task.PlanID, task.PlanFingerprint = &plan.ID, plan.Fingerprint
+			task.CreatedAt, task.UpdatedAt, task.ExpiresAt = now, now, &plan.ExpiresAt
+			task.Steps, task.Targets = []domain.TaskStep{*step}, plan.Targets
+			if err := repos.Tasks().CreateTask(ctx, *task); err != nil {
+				return err
+			}
+			want[taskID] = contract.TaskStatusCancelled
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch = generated.AgentGrantsPatch{ExpectedVersion: full.Version, Scopes: []generated.ResourceScope{local}}
+	const key = "grant-drop-indirect-node"
+	// Fail the first audit on page two. Retry the same HTTP request only
+	// after checking the entire pre-change state and both notification sinks.
+	baseline := grantMutationAudits(t, f)
+	f.probe.failAfter = persistence.MaxPageLimit + 1
+	failed := replace(key)
+	if failed.status < 400 || f.probe.failAfter != 0 || grantMutationAudits(t, f) != baseline {
+		t.Fatalf("second-page rollback status=%d remaining=%d", failed.status, f.probe.failAfter)
+	}
+	unchanged := decodeGrantAgentGrants(t, doRequest(t, f.server, http.MethodGet, path, nil, cookies, "", ""))
+	if unchanged.Version != full.Version || len(unchanged.Scopes) != 2 {
+		t.Fatal("scope reduction survived rollback")
+	}
+	before := make(map[string]domain.TaskStatus, len(want))
+	for id, status := range want {
+		if id[0] == 'e' {
+			status = contract.TaskStatusApproved
+		}
+		before[id] = status
+	}
+	assertGrantRevocationState(t, f, before)
+	narrowed := decodeGrantAgentGrants(t, replace(key))
+	assertGrantScopes(t, narrowed.Scopes, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: grantRouteNodeID})
+	assertGrantRevocationState(t, f, want)
+	var linked int
+	if err := f.store.Database().Reader().QueryRowContext(ctx, `SELECT count(DISTINCT t.task_id)
+		FROM audit_events t JOIN audit_events g
+		ON json_extract(t.detail,'$.grant_change_id') = json_extract(g.detail,'$.grant_change_id')
+		WHERE g.action = ? AND t.action = ? AND json_extract(g.detail,'$.version_after') = ?
+		AND json_extract(t.detail,'$.trigger') = 'permission_revoked'`,
+		domain.AuditActionAgentGrantsChanged, domain.AuditActionTaskTransitioned, narrowed.Version).Scan(&linked); err != nil || linked != persistence.MaxPageLimit+1 {
+		t.Fatalf("linked revocation audits = %d, error %v", linked, err)
+	}
+	count := grantMutationAudits(t, f)
+	replay := replace(key)
+	if decodeGrantAgentGrants(t, replay).Version != narrowed.Version || replay.headers.Get("Idempotency-Replayed") != "true" ||
+		grantMutationAudits(t, f) != count {
+		t.Fatal("replaying Agent scope reduction changed the receipt or audit")
+	}
+	assertGrantRevocationState(t, f, want)
+}
+
+// The HTTP fixture invokes the task hooks synchronously on the request goroutine.
+type grantRouteProbe struct {
+	tasks.AuditTxRecorder
+	failAfter int
+	published int
+	observed  int
+}
+
+func (p *grantRouteProbe) RecordTx(ctx context.Context, repos persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error) {
+	if p.failAfter > 0 {
+		p.failAfter--
+		if p.failAfter == 0 {
+			return domain.AuditEvent{}, errors.New("injected task audit failure")
+		}
+	}
+	return p.AuditTxRecorder.RecordTx(ctx, repos, event)
+}
+
+func (p *grantRouteProbe) Publish(tasks.TaskEvent) {
+	p.published++
+}
+
+func (p *grantRouteProbe) TaskTransitioned(context.Context, domain.TaskTransition) {
+	p.observed++
 }
