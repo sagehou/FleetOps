@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +35,7 @@ func (s *Server) handleListNodeMetrics(w http.ResponseWriter, r *http.Request, a
 	}
 	for name, values := range query {
 		if !allowed[name] {
-			problem(w, r, metricQueryError("query", "unknown_parameter", "the query contains an unknown parameter"))
+			problem(w, r, metricQueryError("query", "unknown_field", "the query contains an unknown parameter"))
 			return
 		}
 		if len(values) != 1 {
@@ -81,7 +82,7 @@ func (s *Server) handleListNodeMetrics(w http.ResponseWriter, r *http.Request, a
 	}
 	limit := 0
 	if query.Has("limit") {
-		raw := strings.TrimSpace(query.Get("limit"))
+		raw := query.Get("limit")
 		if raw == "" {
 			problem(w, r, metricQueryError("limit", "invalid_format", "limit must be an integer between 1 and 200"))
 			return
@@ -99,7 +100,7 @@ func (s *Server) handleListNodeMetrics(w http.ResponseWriter, r *http.Request, a
 	}
 	order := ""
 	if query.Has("order") {
-		order = strings.TrimSpace(query.Get("order"))
+		order = query.Get("order")
 		if order != "asc" && order != "desc" {
 			problem(w, r, metricQueryError("order", "invalid_format", "order must be asc or desc"))
 			return
@@ -107,8 +108,8 @@ func (s *Server) handleListNodeMetrics(w http.ResponseWriter, r *http.Request, a
 	}
 	cursor := ""
 	if query.Has("cursor") {
-		cursor = strings.TrimSpace(query.Get("cursor"))
-		if cursor == "" || len(cursor) > 512 {
+		cursor = query.Get("cursor")
+		if cursor == "" || len(cursor) > 512 || !metricCursorPattern.MatchString(cursor) {
 			problem(w, r, metricQueryError("cursor", "invalid_format", "the cursor is invalid or expired"))
 			return
 		}
@@ -136,8 +137,12 @@ func metricQueryError(field, code, detail string) error {
 	return authErr
 }
 
+var metricCursorPattern = regexp.MustCompile(`^[A-Za-z0-9_.:+-]+$`)
+
+var metricTimestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
+
 func parseMetricTimestamp(raw string) (domain.Timestamp, error) {
-	if raw == "" || raw != strings.TrimSpace(raw) || !strings.HasSuffix(raw, "Z") {
+	if raw == "" || raw != strings.TrimSpace(raw) || !metricTimestampPattern.MatchString(raw) {
 		return time.Time{}, errors.New("timestamp must be UTC RFC 3339 with Z")
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, raw)

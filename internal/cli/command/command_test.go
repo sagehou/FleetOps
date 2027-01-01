@@ -396,45 +396,44 @@ func TestCollectionPolicyHumanOutputShowsResolvedSource(t *testing.T) {
 	}
 }
 
-// --- node metrics ------------------------------------------------------------
+// --- node metrics (CLI credential gap) --------------------------------------
 
-func TestNodeMetricsRequestsOnePageAndPreservesPageInfo(t *testing.T) {
+func TestNodeMetricsReportsCredentialGapWithoutRequest(t *testing.T) {
 	t.Parallel()
 
-	var gotPath, gotQuery string
 	requests := 0
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
-		gotPath = r.URL.Path
-		gotQuery = r.URL.RawQuery
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"items":[],"page_info":{"has_more":true,"limit":2,"next_cursor":"mc_next"}}`))
+		w.WriteHeader(http.StatusUnauthorized)
 	})
 	h := newHarness(t, handler).withCredential()
 
-	code := h.run(h.defaultArgs("node", "metrics",
-		"--from", "2026-01-02T11:00:00Z", "--to", "2026-01-02T12:00:00Z",
-		"--series", "system.cpu.usage_percent", "--labels", `{"interface":"eth0"}`,
-		"--limit", "2", "--order", "desc", "--cursor", "mc_prev", "--output", "json",
-		"11111111-1111-1111-1111-111111111111")...)
-	if code != output.ExitOK {
-		t.Fatalf("exit code = %d, want %d; stdout=%s stderr=%s", code, output.ExitOK, h.stdout.String(), h.stderr.String())
+	code := h.run(h.defaultArgs("node", "metrics", "11111111-1111-1111-1111-111111111111", "--output", "json")...)
+	if code != output.ExitUnauthenticated {
+		t.Fatalf("exit code = %d, want %d", code, output.ExitUnauthenticated)
 	}
-	if requests != 1 || gotPath != "/api/v1/nodes/11111111-1111-1111-1111-111111111111/metrics" ||
-		!strings.Contains(gotQuery, "from=2026-01-02T11%3A00%3A00Z") ||
-		!strings.Contains(gotQuery, "series=system.cpu.usage_percent") ||
-		!strings.Contains(gotQuery, "labels=%7B%22interface%22%3A%22eth0%22%7D") ||
-		!strings.Contains(gotQuery, "limit=2") || !strings.Contains(gotQuery, "order=desc") ||
-		!strings.Contains(gotQuery, "cursor=mc_prev") {
-		t.Fatalf("requests=%d path=%q query=%q", requests, gotPath, gotQuery)
+	if requests != 0 {
+		t.Errorf("%d requests were sent without a human CLI credential contract", requests)
 	}
-	var page generated.NodeMetricList
-	if err := json.Unmarshal(h.stdout.Bytes(), &page); err != nil {
-		t.Fatalf("output is not a NodeMetricList: %v", err)
+
+	var document struct {
+		Error struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		} `json:"error"`
+		ExitCode int `json:"exit_code"`
 	}
-	if page.Items == nil || !page.PageInfo.HasMore || page.PageInfo.NextCursor == nil ||
-		*page.PageInfo.NextCursor != "mc_next" || page.PageInfo.Limit != 2 {
-		t.Fatalf("output lost page_info: %+v", page)
+	if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if document.Error.Code != "unauthenticated" {
+		t.Errorf("code = %q, want unauthenticated", document.Error.Code)
+	}
+	if document.ExitCode != output.ExitUnauthenticated {
+		t.Errorf("exit_code = %d", document.ExitCode)
+	}
+	if !strings.Contains(document.Error.Detail, "#142") || !strings.Contains(document.Error.Detail, "browser session") {
+		t.Errorf("detail %q must name the credential contract gap", document.Error.Detail)
 	}
 }
 

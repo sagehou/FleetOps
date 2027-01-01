@@ -19,7 +19,7 @@ import (
 // series filters, stable two-page continuation through an opaque public cursor, invalid/cross
 // query cursor refresh, empty pages and refusal of signed Agent credentials.
 func TestNodeMetricsQuery(t *testing.T) {
-	c := newCase(t, "node-metrics-query", "e2e", "#216", "metrics.1",
+	c := newCase(t, "node-metrics-query", "e2e", "#216", "identity.4",
 		"the real Control Plane serves paginated human metric rollups and refuses Agent credentials")
 
 	binaries := binariesDir()
@@ -62,6 +62,8 @@ func TestNodeMetricsQuery(t *testing.T) {
 				map[string]string{"interface": "eth0"}, secondEnd),
 			metricRollup("disk.usage", generated.MetricKindGauge, generated.MetricUnitPercent,
 				map[string]string{"mount": "/"}, firstEnd),
+			metricRollup("disk.usage", generated.MetricKindGauge, generated.MetricUnitPercent,
+				map[string]string{"mount": "/data"}, firstEnd),
 			metricRollup("systemd.unit.active_state", generated.MetricKindState, generated.MetricUnitCount,
 				map[string]string{"unit": "nginx.service"}, firstEnd),
 			metricRollup("systemd.unit.active_state", generated.MetricKindState, generated.MetricUnitCount,
@@ -109,14 +111,16 @@ func TestNodeMetricsQuery(t *testing.T) {
 	c.Require(err == nil && status == http.StatusUnprocessableEntity, "tampered cursor: status=%d err=%v body=%s", status, err, problemText(raw))
 	var problem generated.Problem
 	c.Require(json.Unmarshal(raw, &problem) == nil && string(problem.Code) == "validation_failed" &&
-		problem.Recovery != nil && *problem.Recovery == "refresh_cursor",
-		"tampered cursor did not return validation_failed/refresh_cursor: %s", raw)
+		problem.Recovery != nil && *problem.Recovery == "refresh_cursor" &&
+		!strings.Contains(string(raw), cursor) && !strings.Contains(string(raw), "eth0"),
+		"tampered cursor did not return redacted validation_failed/refresh_cursor: %s", raw)
 	crossQuery := url.Values{}
 	crossQuery.Set("cursor", cursor)
 	crossQuery.Set("labels", `{"interface":"eth1"}`)
 	status, raw, err = browser.do(ctx, http.MethodGet, "/api/v1/nodes/"+string(node.ID)+"/metrics?"+crossQuery.Encode(), nil, "")
 	c.Require(err == nil && status == http.StatusUnprocessableEntity &&
-		strings.Contains(string(raw), `"refresh_cursor"`),
+		strings.Contains(string(raw), `"refresh_cursor"`) &&
+		!strings.Contains(string(raw), cursor) && !strings.Contains(string(raw), "eth1"),
 		"cross-query cursor: status=%d err=%v body=%s", status, err, problemText(raw))
 	c.Step("tampered and cross-query cursors returned 422 validation_failed with refresh_cursor")
 
@@ -133,6 +137,20 @@ func TestNodeMetricsQuery(t *testing.T) {
 		if !item.WindowEnd.Equal(firstEnd) {
 			c.Fail("point window returned a row with another window_end: %v", item.WindowEnd)
 		}
+		switch item.Kind {
+		case generated.MetricKindState:
+			if item.StateValue == nil || *item.StateValue != "active" || item.Transitions == nil || *item.Transitions != 1 {
+				c.Fail("state rollup lost state_value/transitions: %+v", item)
+			}
+		case generated.MetricKindGauge:
+			if item.Min == nil || item.Max == nil || item.Avg == nil || item.Last == nil {
+				c.Fail("gauge rollup lost min/max/avg/last: %+v", item)
+			}
+		case generated.MetricKindCounter:
+			if item.Delta == nil || item.RatePerSecond == nil {
+				c.Fail("counter rollup lost delta/rate_per_second: %+v", item)
+			}
+		}
 		if item.Labels["interface"] != "" {
 			interfaces[item.Labels["interface"]] = true
 		}
@@ -143,7 +161,7 @@ func TestNodeMetricsQuery(t *testing.T) {
 			units[item.Labels["unit"]] = true
 		}
 	}
-	c.Require(len(point.Items) == 5 && interfaces["eth0"] && interfaces["eth1"] && mounts["/"] &&
+	c.Require(len(point.Items) == 6 && interfaces["eth0"] && interfaces["eth1"] && mounts["/"] && mounts["/data"] &&
 		units["nginx.service"] && units["certbot.service"],
 		"same-end rollups were merged or lost: %+v", point.Items)
 

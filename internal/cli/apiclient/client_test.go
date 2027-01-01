@@ -522,39 +522,28 @@ func TestNodeListDecodesContractShape(t *testing.T) {
 	}
 }
 
-func TestMetricsReaderRequestsNodeMetrics(t *testing.T) {
+func TestMetricsStubReportsCredentialGapWithoutRequest(t *testing.T) {
 	t.Parallel()
 
-	var gotPath, gotQuery string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotQuery = r.URL.RawQuery
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"items":[{"series_key":"system.cpu.usage_percent","kind":"gauge","unit":"percent","window_start":"2026-01-02T11:59:00Z","window_end":"2026-01-02T12:00:00Z","sample_count":2}],"page_info":{"has_more":true,"limit":1,"next_cursor":"mc_next"}}`))
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
 	}))
 	defer server.Close()
 
-	page, err := newClient(t, server).Metrics().NodeMetrics(context.Background(), "11111111-1111-1111-1111-111111111111",
-		apiclient.NodeMetricsQuery{
-			From:   time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC),
-			To:     time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
-			Series: "system.cpu.usage_percent", Labels: map[string]string{"interface": "eth0"},
-			Limit: 1, Order: "desc", Cursor: "mc_prev",
-		})
-	if err != nil {
-		t.Fatalf("NodeMetrics: %v", err)
+	_, err := newClient(t, server).Metrics().NodeMetrics(context.Background(), "node-1", apiclient.MetricWindow{})
+
+	var apiErr *apiclient.Error
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %v, want *apiclient.Error", err)
 	}
-	if gotPath != "/api/v1/nodes/11111111-1111-1111-1111-111111111111/metrics" ||
-		!strings.Contains(gotQuery, "from=2026-01-02T11%3A00%3A00Z") ||
-		!strings.Contains(gotQuery, "to=2026-01-02T12%3A00%3A00Z") ||
-		!strings.Contains(gotQuery, "series=system.cpu.usage_percent") ||
-		!strings.Contains(gotQuery, "labels=%7B%22interface%22%3A%22eth0%22%7D") ||
-		!strings.Contains(gotQuery, "limit=1") || !strings.Contains(gotQuery, "order=desc") ||
-		!strings.Contains(gotQuery, "cursor=mc_prev") {
-		t.Fatalf("request path=%q query=%q", gotPath, gotQuery)
+	if apiErr.Code != generated.ErrorCodeUnauthenticated || apiErr.Recovery != "reauthenticate" {
+		t.Fatalf("code = %q recovery=%q, want unauthenticated/reauthenticate", apiErr.Code, apiErr.Recovery)
 	}
-	if len(page.Items) != 1 || page.Items[0].SeriesKey != "system.cpu.usage_percent" ||
-		!page.PageInfo.HasMore || page.PageInfo.NextCursor == nil || *page.PageInfo.NextCursor != "mc_next" {
-		t.Fatalf("page = %+v", page)
+	if called {
+		t.Error("the stub must not issue a request without a human CLI credential contract")
+	}
+	if !strings.Contains(apiErr.Detail, "#142") || !strings.Contains(apiErr.Detail, "browser session") {
+		t.Errorf("detail %q must name the credential contract gap", apiErr.Detail)
 	}
 }

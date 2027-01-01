@@ -72,8 +72,8 @@ func metricQueryValidation(field, code, detail string) error {
 	return fmt.Errorf("%w: %w", ErrInvalidReport, &ValidationError{Field: field, Code: code, Detail: detail})
 }
 
-func metricCursorValidation(code, detail string) error {
-	return metricQueryValidation("cursor", code, detail)
+func metricCursorValidation(detail string) error {
+	return metricQueryValidation("cursor", "invalid_format", detail)
 }
 
 func normalizeMetricOrder(raw string) (string, error) {
@@ -114,7 +114,7 @@ func resolveMetricWindow(from, to *domain.Timestamp, now time.Time) (time.Time, 
 		end = to.UTC()
 	}
 	if end.Before(start) {
-		return time.Time{}, time.Time{}, metricQueryValidation("to", "invalid_range", "to must not be before from")
+		return time.Time{}, time.Time{}, metricQueryValidation("to", "out_of_range", "to must not be before from")
 	}
 	if end.Sub(start) > maxMetricQueryWindow {
 		return time.Time{}, time.Time{}, metricQueryValidation("to", "out_of_range", "the window must not exceed 24 hours")
@@ -212,8 +212,14 @@ func (s *Service) ListNodeMetrics(ctx context.Context, actor app.Actor, filter a
 	if filter.NodeID == "" {
 		return app.ListResult[domain.MetricAggregate]{}, metricQueryValidation("node_id", "missing", "node_id is required")
 	}
-	if !scope.Unrestricted && len(scope.GroupIDs) == 0 && !containsNode(scope.NodeIDs, filter.NodeID) {
-		return app.ListResult[domain.MetricAggregate]{}, ErrForbidden
+	if !scope.Unrestricted && !containsNode(scope.NodeIDs, filter.NodeID) {
+		allowed, err := s.MetricGroupAllows(ctx, actor, filter.NodeID)
+		if err != nil {
+			return app.ListResult[domain.MetricAggregate]{}, err
+		}
+		if !allowed {
+			return app.ListResult[domain.MetricAggregate]{}, ErrForbidden
+		}
 	}
 	if filter.WindowEnd != nil {
 		return app.ListResult[domain.MetricAggregate]{}, metricQueryValidation("window_end", "invalid_format", "use from and to for the metrics query")
@@ -237,16 +243,16 @@ func (s *Service) ListNodeMetrics(ctx context.Context, actor app.Actor, filter a
 	if page.Cursor != "" {
 		stored, ok := s.metricCursorStore().get(page.Cursor, now)
 		if !ok {
-			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("unknown", "the cursor is unknown or expired")
+			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor is unknown or expired")
 		}
 		if stored.principal != principal || stored.nodeID != filter.NodeID {
-			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("mismatch", "the cursor does not belong to this caller or node")
+			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor does not belong to this caller or node")
 		}
 		if filter.SeriesKey != "" && filter.SeriesKey != stored.series {
-			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("mismatch", "the cursor does not match the series filter")
+			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor does not match the series filter")
 		}
 		if filter.Labels != nil && !sameMetricLabels(filter.Labels, stored.labels) {
-			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("mismatch", "the cursor does not match the labels filter")
+			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor does not match the labels filter")
 		}
 		if strings.TrimSpace(page.Order) != "" {
 			order, err := normalizeMetricOrder(page.Order)
@@ -254,14 +260,14 @@ func (s *Service) ListNodeMetrics(ctx context.Context, actor app.Actor, filter a
 				return app.ListResult[domain.MetricAggregate]{}, err
 			}
 			if order != stored.order {
-				return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("mismatch", "the cursor does not match the order")
+				return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor does not match the order")
 			}
 		}
 		if filter.WindowEndFrom != nil && !filter.WindowEndFrom.UTC().Equal(stored.from) {
-			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("mismatch", "the cursor does not match the first resolved window")
+			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor does not match the first resolved window")
 		}
 		if filter.WindowEndTo != nil && !filter.WindowEndTo.UTC().Equal(stored.to) {
-			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("mismatch", "the cursor does not match the first resolved window")
+			return app.ListResult[domain.MetricAggregate]{}, metricCursorValidation("the cursor does not match the first resolved window")
 		}
 		entry = stored
 	} else {

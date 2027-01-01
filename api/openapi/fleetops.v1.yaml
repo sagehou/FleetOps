@@ -489,8 +489,6 @@ paths:
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':
           $ref: './components/common.yaml#/responses/Forbidden'
-        '404':
-          $ref: './components/common.yaml#/responses/NotFound'
         '422':
           $ref: './components/common.yaml#/responses/ValidationFailed'
         '500':

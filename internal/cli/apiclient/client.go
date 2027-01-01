@@ -727,113 +727,88 @@ func resourcePath(prefix, value, field string) (string, error) {
 	return prefix + url.PathEscape(trimmed), nil
 }
 
-// MetricsReader reads stored metric rollups for one node.
+// MetricsReader reads the metric history for one node.
 //
-// The interface returns the generated contract page and takes no path or method argument, so it
-// cannot become a generic HTTP forwarder that bypasses the published contract.
+// API v1 publishes GET /api/v1/nodes/{nodeId}/metrics for human browser sessions (#216), but
+// ADR-0012 (#142) keeps human CLI credentials unavailable until a separate issuance, MFA,
+// storage, renewal, scope reduction and revocation contract is approved. The command therefore
+// reports that authentication gap without issuing a request; when that credential contract
+// lands, the request implementation replaces this stub behind the same interface.
+//
+// The interface returns a generated DTO, so an implementation cannot invent a response shape
+// the contract does not define, and it takes no path or method argument, so it cannot become a
+// generic HTTP forwarder.
 type MetricsReader interface {
-	// NodeMetrics returns one page of rollups for one node and the caller's filters.
-	NodeMetrics(ctx context.Context, nodeID string, query NodeMetricsQuery) (generated.NodeMetricList, error)
+	// NodeMetrics returns the rollups for one node within a window.
+	NodeMetrics(ctx context.Context, nodeID string, window MetricWindow) ([]generated.MetricBatchItem, error)
 }
 
-// NodeMetricsQuery selects one metrics page. Zero From/To values use the server's default
-// window; the public cursor is bound by the server to the caller, node, filters, order and
-// first resolved interval.
-type NodeMetricsQuery struct {
-	From   time.Time
-	To     time.Time
-	Series string
-	// Labels nil means any dimension set; a non-nil map (including an empty map) is an exact
-	// dimension filter.
-	Labels map[string]string
-	Limit  int
-	Order  string
-	Cursor string
+// MetricWindow bounds a metric query.
+//
+// Zero values mean "server default": the contract owns retention and density rules, so the CLI
+// never chooses a window on its own.
+type MetricWindow struct {
+	// From and To are inclusive bounds; either may be zero.
+	From time.Time
+	To   time.Time
+	// Limit bounds the number of returned entries.
+	Limit int
 }
 
-func (q NodeMetricsQuery) values() (url.Values, error) {
-	values := url.Values{}
-	if !q.From.IsZero() {
-		values.Set("from", q.From.UTC().Format(time.RFC3339Nano))
-	}
-	if !q.To.IsZero() {
-		values.Set("to", q.To.UTC().Format(time.RFC3339Nano))
-	}
-	if q.Series != "" {
-		values.Set("series", q.Series)
-	}
-	if q.Labels != nil {
-		encoded, err := json.Marshal(q.Labels)
-		if err != nil {
-			return nil, &Error{
-				Kind:   KindAPI,
-				Code:   generated.ErrorCodeValidationFailed,
-				Detail: "labels are not a JSON string map",
-			}
-		}
-		values.Set("labels", string(encoded))
-	}
-	if q.Limit != 0 {
-		if q.Limit < 1 || q.Limit > MaxLimit {
-			return nil, &Error{
-				Kind:   KindAPI,
-				Code:   generated.ErrorCodeValidationFailed,
-				Detail: "limit is out of range",
-				InvalidParams: []generated.InvalidParam{{
-					Name:     "limit",
-					Code:     "out_of_range",
-					Expected: ptr("1..200"),
-				}},
-			}
-		}
-		values.Set("limit", strconv.Itoa(q.Limit))
-	}
-	if q.Order != "" {
-		if q.Order != "asc" && q.Order != "desc" {
-			return nil, &Error{
-				Kind:   KindAPI,
-				Code:   generated.ErrorCodeValidationFailed,
-				Detail: "order must be asc or desc",
-				InvalidParams: []generated.InvalidParam{{
-					Name:     "order",
-					Code:     "invalid_format",
-					Expected: ptr("asc|desc"),
-				}},
-			}
-		}
-		values.Set("order", q.Order)
-	}
-	if q.Cursor != "" {
-		values.Set("cursor", q.Cursor)
-	}
-	return values, nil
+// ContractGap reports an operation this CLI needs that API v1 does not define yet.
+type ContractGap struct {
+	// Operation is the operation name shown to the operator.
+	Operation string
+	// Method is the proposed HTTP method.
+	Method string
+	// Path is the proposed request path.
+	Path string
+	// Owners are the Issues that own the missing contract.
+	Owners []string
 }
 
-type clientMetricsReader struct {
-	client *Client
+// Error implements error.
+func (g ContractGap) Error() string {
+	return fmt.Sprintf("%s needs %s %s, which API %s does not publish (owned by %s)",
+		g.Operation, g.Method, g.Path, Version, strings.Join(g.Owners, ", "))
 }
 
-func (r clientMetricsReader) NodeMetrics(ctx context.Context, nodeID string, query NodeMetricsQuery) (generated.NodeMetricList, error) {
-	if strings.TrimSpace(nodeID) == "" {
-		return generated.NodeMetricList{}, &Error{
-			Kind:   KindAPI,
-			Code:   generated.ErrorCodeValidationFailed,
-			Detail: "node id is required",
-		}
+// AsError converts the gap into the client error type.
+//
+// The code is the contract's `not_found`, which is exactly what a request to an unpublished
+// endpoint returns. Reusing it keeps one error vocabulary for scripts: a caller never needs a
+// CLI-only code to understand the failure.
+func (g ContractGap) AsError() *Error {
+	return &Error{
+		Kind:     KindAPI,
+		Code:     generated.ErrorCodeNotFound,
+		Status:   http.StatusNotFound,
+		Detail:   g.Error(),
+		Recovery: "none",
+		cause:    g,
 	}
-	values, err := query.values()
-	if err != nil {
-		return generated.NodeMetricList{}, err
+}
+
+// UnavailableMetrics is the MetricsReader used while the human CLI credential contract is absent.
+//
+// It performs no HTTP request at all. Returning the authentication gap instead of a fabricated
+// empty list is deliberate: an empty list would read as "this node has no metrics", and sending
+// the CLI's Bearer credential would be refused by the human REST session-cookie guard.
+type UnavailableMetrics struct{}
+
+// NodeMetrics implements MetricsReader.
+func (UnavailableMetrics) NodeMetrics(_ context.Context, nodeID string, _ MetricWindow) ([]generated.MetricBatchItem, error) {
+	return nil, &Error{
+		Kind:     KindAPI,
+		Code:     generated.ErrorCodeUnauthenticated,
+		Status:   http.StatusUnauthorized,
+		Detail:   "node metrics for " + nodeID + " needs a human browser session; the CLI credential contract is not defined (ADR-0012 / #142)",
+		Recovery: "reauthenticate",
 	}
-	var page generated.NodeMetricList
-	if err := r.client.getJSON(ctx, "/api/v1/nodes/"+url.PathEscape(nodeID)+"/metrics", values, &page); err != nil {
-		return generated.NodeMetricList{}, err
-	}
-	if page.Items == nil {
-		page.Items = []generated.MetricBatchItem{}
-	}
-	return page, nil
 }
 
 // Metrics returns the metric reader for this client.
-func (c *Client) Metrics() MetricsReader { return clientMetricsReader{client: c} }
+//
+// It is a method rather than a field so the stub is the default and a future request
+// implementation is swapped in one place.
+func (c *Client) Metrics() MetricsReader { return UnavailableMetrics{} }

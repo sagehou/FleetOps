@@ -13,7 +13,7 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl health [live\|ready]` | `GET /api/v1/health/{live,ready}` | `HealthReport` |
 | `fleetopsctl nodes list` | `GET /api/v1/nodes` | `NodeList` |
 | `fleetopsctl node get <nodeId>` | `GET /api/v1/nodes/{nodeId}` | `Node` |
-| `fleetopsctl node metrics <nodeId>` | read one page of stored metric rollups; see [Node metrics](#node-metrics) | `--from`, `--to`, `--series`, `--labels`, `--limit`, `--order`, `--cursor` |
+| `fleetopsctl node metrics <nodeId>` | none yet — pending human CLI credential contract; see [Contract gap](#contract-gap-node-metrics) | — |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
 | `fleetopsctl login` | `GET /api/v1/profile` (verification only) | `Profile` |
 | `fleetopsctl logout` | — local credential removal | — |
@@ -229,24 +229,19 @@ Bearer and mixed Authorization headers are refused. The separate human CLI crede
 MFA, storage, renewal, scope reduction and revocation flow remains unavailable until #8/#13
 define it; the CLI's stored opaque credential is not a substitute for that contract.
 
-## Node metrics
+## Contract gap: node metrics
 
-`fleetopsctl node metrics <nodeId>` reads one page from the human REST operation
-`GET /api/v1/nodes/{nodeId}/metrics` (Issue #216). It requires a human session with
-`nodes.metrics.read` and current node scope; Agent and MCP credentials are not accepted.
+Issue #216 publishes the human REST operation `GET /api/v1/nodes/{nodeId}/metrics` with closed
+UTC window filters, exact series/label dimensions, bounded ephemeral public cursors and
+`{items: MetricBatchItem[], page_info: PageInfo}`. It accepts only a browser session cookie.
 
-The query supports `--from` and `--to` (UTC RFC 3339 bounds on `window_end`, maximum span 24
-hours; omitted endpoints use the server's latest-hour default), `--series` (exact series key),
-`--labels` (one JSON object mapping label names to string values; `{}` matches only unlabelled
-rows), `--limit` (1–200, default 50), `--order` (`asc`/`desc`, default `desc`) and `--cursor` (the
-opaque `next_cursor` from the previous page). The server binds the cursor to the caller, node,
-filters, order and first resolved interval; an invalid or expired cursor returns
-`422 validation_failed` with recovery `refresh_cursor`.
-
-The command sends exactly one request and prints one page. JSON output is the generated
-`NodeMetricList` document with `items` and `page_info` (including `next_cursor`); human output
-prints the same rollup rows and a `page_info` line. It never follows cursors automatically and
-never drops continuation metadata.
+ADR-0012 (#142) keeps human CLI credentials unavailable until #8/#13 define a separate human
+credential issuance, MFA, storage, renewal, scope reduction and revocation contract. The CLI
+therefore keeps this command behind the replacement seam and reports `unauthenticated`
+(exit code `4`) without issuing a request; the CLI's stored Bearer credential cannot call a
+session-cookie REST operation. Once that credential contract is approved, `apiclient.MetricsReader`
+gets the request implementation with `--from`, `--to`, `--series`, `--labels`, `--limit`, `--order`
+and `--cursor` support while preserving one-page output and `page_info`.
 
 ## Internationalization
 
@@ -302,12 +297,12 @@ What runs today:
 
 What does **not** run yet, and why:
 
-- **A read-only query against the real Control Plane is pending.** `cmd/fleetops-controlplane` has
-  no HTTP listener yet; that arrives with Issue #4 (persistence) and Issue #8 (authentication). The
-  CLI is therefore exercised against an in-process server that serves the contract's documented
-  responses, not against the Control Plane process. When the listener lands, the acceptance item
-  "Actions can connect to a temporary Control Plane and complete read-only queries" is satisfied by
-  pointing `cli-integration` at the real binary; the assertions themselves do not change.
+- **A read-only query against the real Control Plane is pending the human CLI credential
+  contract.** The Control Plane HTTP listener and browser-session REST operations exist, but
+  ADR-0012 (#142) configures human REST for browser session cookies only and leaves human CLI
+  credential issuance/MFA/storage unavailable pending #8/#13 follow-up. The CLI is exercised
+  against an in-process server; connecting `cli-integration` to the real Control Plane requires
+  that credential contract first.
 
 All required verification runs in GitHub Actions; a local `go build`/`go vet` is convenience only,
 and tests and cross-builds are evidence that stays in CI.

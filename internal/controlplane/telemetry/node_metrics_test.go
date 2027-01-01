@@ -246,8 +246,26 @@ func TestListNodeMetricsGroupScopeAndEmptyVisibility(t *testing.T) {
 	}
 	other := actor
 	other.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNodeGroup, ID: "61616161-6161-6161-6161-616161616161"}}
-	hidden, err := f.service.ListNodeMetrics(ctx, other, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{})
-	if err != nil || len(hidden.Items) != 0 {
-		t.Fatalf("other-group read leaked or failed: %+v, %v", hidden, err)
+	if _, err := f.service.ListNodeMetrics(ctx, other, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{}); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("other-group read = %v, want ErrForbidden", err)
+	}
+	// Moving the node out of the caller's group between pages also revokes continuation.
+	otherGroup, err := domain.NewNodeGroup("61616161-6161-6161-6161-616161616161", "moved-group", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.NodeGroups().CreateNodeGroup(ctx, *otherGroup); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := f.store.Nodes().GetNode(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved.NodeGroupID = &otherGroup.ID
+	if err := f.store.Nodes().UpdateNode(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.ListNodeMetrics(ctx, actor, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{}); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("moved-node group read = %v, want ErrForbidden", err)
 	}
 }

@@ -142,8 +142,10 @@ The [CLI login probe](../../internal/cli/command/auth.go) attempts GET
 `/api/v1/profile` before storing a token. That operation lacks a registration
 in #137. The [node commands](../../internal/cli/command/nodes.go) use three
 [REST reads](../../internal/cli/apiclient/client.go) in the table. Public health
-checks do not prove login. The metrics reader remains unavailable pending #216.
-The separate MCP CLI does not establish a human REST credential.
+checks do not prove login. Issue #216 published `GET /api/v1/nodes/{nodeId}/metrics`
+for the browser session cookie; the CLI `node metrics` reader remains unavailable
+until the human CLI credential contract above is approved. The separate MCP CLI
+does not establish a human REST credential.
 
 Keeping the global alternatives would continue advertising unusable access.
 Accepting arbitrary Bearer tokens or copying cookies into Authorization would

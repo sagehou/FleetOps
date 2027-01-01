@@ -900,14 +900,6 @@ jobs:
             TestExportTaskFallsBackToTheExportJob
             TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller
             TestMigrationHistoryIsContiguousThrough0038
-            TestListNodeMetricsPagesAndBindsCursor
-            TestListNodeMetricsWindowDefaultsAndBounds
-            TestListNodeMetricsRestartInvalidatesPublicCursor
-            TestListNodeMetricsGroupScopeAndEmptyVisibility
-            TestMetricCursorStoreIsBoundedAndExpires
-            TestNodeMetricsRouteParsesQueryAndMapsResponse
-            TestNodeMetricsRouteRejectsInvalidQueryWithoutServiceCall
-            TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage
           )
           log=dist/mcpexport/test.log
           missing=0
@@ -1718,6 +1710,16 @@ jobs:
             TestMetricAggregateValidatesLabelBounds
             TestMetricBatchAggregateIdentityIncludesLabels
             TestMigrationHistoryIsContiguousThrough0038
+            TestListNodeMetricsPagesAndBindsCursor
+            TestListNodeMetricsWindowDefaultsAndBounds
+            TestListNodeMetricsRestartInvalidatesPublicCursor
+            TestListNodeMetricsGroupScopeAndEmptyVisibility
+            TestMetricCursorStoreIsBoundedAndExpires
+            TestNodeMetricsRouteParsesQueryAndMapsResponse
+            TestNodeMetricsRouteRejectsInvalidQueryWithoutServiceCall
+            TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage
+            TestNodeMetricsRouteMapsEveryRollupShapeAndLabelPresence
+            TestNodeMetricsRouteRedactsSensitiveQueryValues
           )
           log=dist/telemetry/metriclabels.log
           missing=0

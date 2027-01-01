@@ -283,7 +283,7 @@ func (r *Renderer) CollectionPolicy(w io.Writer, policy generated.EffectiveColle
 //
 // The rows are the contract's `MetricBatchItem` fields, so a reader sees exactly the shape the API
 // returns. Series keys, units and state labels are machine identifiers and are printed unchanged.
-func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.MetricBatchItem, page generated.PageInfo) {
+func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.MetricBatchItem) {
 	header := newBlock()
 	header.add(r.catalog.T(messages.MsgLabelID), nodeID)
 	header.add("", r.catalog.Tf(messages.MsgNodesCount, map[string]string{
@@ -294,7 +294,6 @@ func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.Metri
 
 	if len(entries) == 0 {
 		fmt.Fprintln(w, r.catalog.T(messages.MsgValueNone))
-		writeMetricPageInfo(w, page)
 
 		return
 	}
@@ -316,16 +315,6 @@ func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.Metri
 			formatFloat(entry.Avg),
 		)
 	}
-	writeMetricPageInfo(w, page)
-}
-
-// writeMetricPageInfo preserves continuation metadata without inventing translated field names.
-func writeMetricPageInfo(w io.Writer, page generated.PageInfo) {
-	cursor := "-"
-	if page.NextCursor != nil && *page.NextCursor != "" {
-		cursor = string(*page.NextCursor)
-	}
-	fmt.Fprintf(w, "page_info: has_more=%t limit=%d next_cursor=%s\n", page.HasMore, page.Limit, cursor)
 }
 
 // formatLabels renders labels deterministically as key=value pairs, or a dash when absent.

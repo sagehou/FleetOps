@@ -52,7 +52,7 @@ Deliberately **not** delivered:
 |---|---|
 | Hardware-backed keys, attestation and mTLS client certificates | #30 follow-up (rotation, key history, signed operation authorization and hybrid TLS policy are delivered; see [IDENTITY.md](IDENTITY.md)) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
-| Cross-metric analytical queries and a metrics read endpoint | #3 contract follow-up (policy-driven joint judgment and the server aggregate store are delivered; see below) |
+| Cross-metric analytical queries beyond the node metrics read endpoint | #3 contract follow-up (policy-driven joint judgment, the server aggregate store and the #216 node metrics query are delivered; see below) |
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 | systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
@@ -174,8 +174,7 @@ Detection is local, rolling and dimensioned by series plus labels:
   is the authorized human read path keyed by `(node, series_key, labels, window_end)` with
   `nodes.metrics.read` and node scope; the public human REST operation
   `GET /api/v1/nodes/{nodeId}/metrics` (Issue #216) calls `ListNodeMetrics` with opaque
-  server-side cursor handles, so no
-  adapter invents one. Within a node the internal read orders by series, canonical
+  server-side cursor handles. Within a node the internal read orders by series, canonical
   labels, window end, batch ID and window start. The last key separates windows
   ending together in one batch. Each page applies the current node grant. The
   opaque cursor now encodes all five values as a JSON array. A caller holding
@@ -241,7 +240,9 @@ includes both endpoints and compares the UTC end of each stored window, even if 
 started before the range. It never splits or recomputes a rollup. A range spans at most
 24 hours and has a five-second application deadline per page. Pages contain at most
 200 rows. Repeat the same filter and order with each cursor. Scope is checked again
-on every page. This internal human read path has no public HTTP route.
+on every page. The public human REST route is `GET /api/v1/nodes/{nodeId}/metrics` (below);
+it wraps this internal read with ephemeral public cursor handles and rechecks current node
+or group membership before each page.
 
 ## Per-category retention
 
@@ -406,6 +407,7 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 | Policy-derived expiry and joint threshold | `TestBaselineExpiryIsDerivedFromPolicy`, `TestJointWarningThresholdIsPolicyDriven` |
 | Per-category Control Plane retention | `TestRetentionCategoriesExpireIndependently` |
 | The liveness sweep has an owned, stoppable lifecycle | `TestSweeperRunsOnStartAndStopsCleanly`, `TestSweeperRejectsASecondStart`, `TestSweeperKeepsRunningAfterAFailedSweep` |
+| Human node metrics query pagination, cursor binding, bounds and scope recheck | `TestListNodeMetricsPagesAndBindsCursor`, `TestListNodeMetricsWindowDefaultsAndBounds`, `TestListNodeMetricsRestartInvalidatesPublicCursor`, `TestListNodeMetricsGroupScopeAndEmptyVisibility`, `TestMetricCursorStoreIsBoundedAndExpires`, `TestNodeMetricsRouteParsesQueryAndMapsResponse`, `TestNodeMetricsRouteRejectsInvalidQueryWithoutServiceCall`, `TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage`, `TestNodeMetricsRouteMapsEveryRollupShapeAndLabelPresence`, `TestNodeMetricsRouteRedactsSensitiveQueryValues` |
 
 ## Node metrics query (#216)
 
