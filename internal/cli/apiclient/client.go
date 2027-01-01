@@ -729,15 +729,15 @@ func resourcePath(prefix, value, field string) (string, error) {
 
 // MetricsReader reads the metric history for one node.
 //
-// API v1 publishes no metric read endpoint: the only metrics path in Issue #3's contract is the
-// Agent-side upload at `/api/v1/agent/metrics/batches`. This interface is therefore the
-// replacement seam. A stub satisfies it today so `node metrics` can be wired end to end in
-// tests; when #3 publishes a read endpoint (docs/CLI.md records the proposed shape), the
-// request implementation lands next to this interface and no caller changes.
+// API v1 publishes GET /api/v1/nodes/{nodeId}/metrics for human browser sessions (#216), but
+// ADR-0012 (#142) keeps human CLI credentials unavailable until a separate issuance, MFA,
+// storage, renewal, scope reduction and revocation contract is approved. The command therefore
+// reports that authentication gap without issuing a request; when that credential contract
+// lands, the request implementation replaces this stub behind the same interface.
 //
-// The interface returns a generated DTO, so an implementation cannot invent a response shape
-// the contract does not define, and it takes no path or method argument, so it cannot become a
-// generic HTTP forwarder.
+// The interface returns generated DTOs and takes no path or method argument, so it cannot
+// become a generic HTTP forwarder. When the human CLI credential contract lands, the request
+// implementation and query/page types replace this placeholder seam together.
 type MetricsReader interface {
 	// NodeMetrics returns the rollups for one node within a window.
 	NodeMetrics(ctx context.Context, nodeID string, window MetricWindow) ([]generated.MetricBatchItem, error)
@@ -755,55 +755,22 @@ type MetricWindow struct {
 	Limit int
 }
 
-// ContractGap reports an operation this CLI needs that API v1 does not define yet.
-type ContractGap struct {
-	// Operation is the operation name shown to the operator.
-	Operation string
-	// Method is the proposed HTTP method.
-	Method string
-	// Path is the proposed request path.
-	Path string
-	// Owners are the Issues that own the missing contract.
-	Owners []string
-}
-
-// Error implements error.
-func (g ContractGap) Error() string {
-	return fmt.Sprintf("%s needs %s %s, which API %s does not publish (owned by %s)",
-		g.Operation, g.Method, g.Path, Version, strings.Join(g.Owners, ", "))
-}
-
-// AsError converts the gap into the client error type.
+// UnavailableMetrics is the MetricsReader used while the human CLI credential contract is absent.
 //
-// The code is the contract's `not_found`, which is exactly what a request to an unpublished
-// endpoint returns. Reusing it keeps one error vocabulary for scripts: a caller never needs a
-// CLI-only code to understand the failure.
-func (g ContractGap) AsError() *Error {
-	return &Error{
-		Kind:     KindAPI,
-		Code:     generated.ErrorCodeNotFound,
-		Status:   http.StatusNotFound,
-		Detail:   g.Error(),
-		Recovery: "none",
-		cause:    g,
-	}
-}
-
-// UnavailableMetrics is the MetricsReader used while the contract has no read endpoint.
-//
-// It performs no HTTP request at all. Returning the gap instead of a fabricated empty list is
-// deliberate: an empty list would read as "this node has no metrics", which is a different and
-// misleading claim.
+// It performs no HTTP request at all. Returning the authentication gap instead of a fabricated
+// empty list is deliberate: an empty list would read as "this node has no metrics", and sending
+// the CLI's Bearer credential would be refused by the human REST session-cookie guard.
 type UnavailableMetrics struct{}
 
 // NodeMetrics implements MetricsReader.
 func (UnavailableMetrics) NodeMetrics(_ context.Context, nodeID string, _ MetricWindow) ([]generated.MetricBatchItem, error) {
-	return nil, ContractGap{
-		Operation: "node metrics for " + nodeID,
-		Method:    http.MethodGet,
-		Path:      "/api/v1/nodes/{nodeId}/metrics",
-		Owners:    []string{"#3", "#32"},
-	}.AsError()
+	return nil, &Error{
+		Kind:     KindAPI,
+		Code:     generated.ErrorCodeUnauthenticated,
+		Status:   http.StatusUnauthorized,
+		Detail:   "node metrics for " + nodeID + " needs a human browser session; the CLI credential contract is not defined (ADR-0012 / #142)",
+		Recovery: "reauthenticate",
+	}
 }
 
 // Metrics returns the metric reader for this client.

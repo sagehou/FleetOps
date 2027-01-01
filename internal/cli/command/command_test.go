@@ -396,24 +396,24 @@ func TestCollectionPolicyHumanOutputShowsResolvedSource(t *testing.T) {
 	}
 }
 
-// --- node metrics (contract gap) --------------------------------------------
+// --- node metrics (CLI credential gap) --------------------------------------
 
-func TestNodeMetricsReportsContractGapWithoutRequest(t *testing.T) {
+func TestNodeMetricsReportsCredentialGapWithoutRequest(t *testing.T) {
 	t.Parallel()
 
 	requests := 0
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
-		w.WriteHeader(http.StatusNotFound)
+		w.WriteHeader(http.StatusUnauthorized)
 	})
 	h := newHarness(t, handler).withCredential()
 
 	code := h.run(h.defaultArgs("node", "metrics", "11111111-1111-1111-1111-111111111111", "--output", "json")...)
-	if code != output.ExitNotFound {
-		t.Fatalf("exit code = %d, want %d", code, output.ExitNotFound)
+	if code != output.ExitUnauthenticated {
+		t.Fatalf("exit code = %d, want %d", code, output.ExitUnauthenticated)
 	}
 	if requests != 0 {
-		t.Errorf("%d requests were sent for an endpoint the contract does not publish", requests)
+		t.Errorf("%d requests were sent without a human CLI credential contract", requests)
 	}
 
 	var document struct {
@@ -426,14 +426,14 @@ func TestNodeMetricsReportsContractGapWithoutRequest(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
 		t.Fatalf("output is not JSON: %v", err)
 	}
-	if document.Error.Code != "not_found" {
-		t.Errorf("code = %q, want the contract's not_found", document.Error.Code)
+	if document.Error.Code != "unauthenticated" {
+		t.Errorf("code = %q, want unauthenticated", document.Error.Code)
 	}
-	if document.ExitCode != output.ExitNotFound {
+	if document.ExitCode != output.ExitUnauthenticated {
 		t.Errorf("exit_code = %d", document.ExitCode)
 	}
-	if !strings.Contains(document.Error.Detail, "#3") || !strings.Contains(document.Error.Detail, "#32") {
-		t.Errorf("detail %q must name the owning Issues", document.Error.Detail)
+	if !strings.Contains(document.Error.Detail, "#142") || !strings.Contains(document.Error.Detail, "browser session") {
+		t.Errorf("detail %q must name the credential contract gap", document.Error.Detail)
 	}
 }
 

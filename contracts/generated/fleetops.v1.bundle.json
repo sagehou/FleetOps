@@ -6698,6 +6698,102 @@
         }
       }
     },
+    "/api/v1/nodes/{nodeId}/metrics": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listNodeMetrics",
+        "tags": [
+          "telemetry"
+        ],
+        "summary": "Query stored metric rollups for one node",
+        "description": "Returns one cursor-paginated page of stored metric rollups for one node. Only a human\nbrowser session with `nodes.metrics.read` and current node scope may call it; Agent and\nMCP credentials are refused. `from` and `to` are UTC Timestamp values matched as a\nclosed interval on `window_end`, at most 24 hours wide; omitted endpoints default to\nthe latest hour. `labels` is one URL-encoded JSON object mapping names to string values:\nomitted matches every dimension and `{}` matches only unlabelled rows. The public\ncursor is an opaque server-side handle bound to the caller, node, filters, order and\nfirst resolved interval; unknown, expired, tampered, cross-query or restart-invalid\ncursors return `422 validation_failed` with `recovery: refresh_cursor`.\n",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Timestamp"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Timestamp"
+            }
+          },
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "labels",
+            "in": "query",
+            "required": false,
+            "description": "URL-encoded JSON object of exact string label dimensions.",
+            "schema": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/SortOrder"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of stored metric rollups.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeMetricList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/nodes/{nodeId}/logs/query": {
       "parameters": [
         {
@@ -16313,6 +16409,27 @@
           "internal_error": {
             "status": 500,
             "problem_code": "internal_error"
+          }
+        }
+      },
+      "NodeMetricList": {
+        "type": "object",
+        "description": "Cursor-paginated stored metric rollups for one node.",
+        "required": [
+          "items",
+          "page_info"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/MetricBatchItem"
+            }
+          },
+          "page_info": {
+            "$ref": "#/components/schemas/PageInfo"
           }
         }
       },

@@ -1710,6 +1710,16 @@ jobs:
             TestMetricAggregateValidatesLabelBounds
             TestMetricBatchAggregateIdentityIncludesLabels
             TestMigrationHistoryIsContiguousThrough0038
+            TestListNodeMetricsPagesAndBindsCursor
+            TestListNodeMetricsWindowDefaultsAndBounds
+            TestListNodeMetricsRestartInvalidatesPublicCursor
+            TestListNodeMetricsGroupScopeAndEmptyVisibility
+            TestMetricCursorStoreIsBoundedAndExpires
+            TestNodeMetricsRouteParsesQueryAndMapsResponse
+            TestNodeMetricsRouteRejectsInvalidQueryWithoutServiceCall
+            TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage
+            TestNodeMetricsRouteMapsEveryRollupShapeAndLabelPresence
+            TestNodeMetricsRouteRedactsSensitiveQueryValues
           )
           log=dist/telemetry/metriclabels.log
           missing=0

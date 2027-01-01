@@ -129,6 +129,7 @@ type Service struct {
 	maxRelationships   int
 	relationshipPolicy domain.RelationshipPolicy
 	logger             *slog.Logger
+	metricCursors      metricCursorStore
 }
 
 var (
@@ -979,9 +980,9 @@ func validateInventory(report domain.InventoryReport, maxResources, maxRelations
 //
 // The read is always node-scoped and keyed by (node, series_key, labels, window_end). Scope is
 // applied in the storage query before the page is cut, and a node outside the caller's scope is
-// refused rather than silently narrowed. No REST route is invented here: API v1 has no metrics
-// query operation, so this application method is the server-side read path the future route can
-// call once #3 publishes it.
+// refused rather than silently narrowed. The public REST operation calls ListNodeMetrics, which
+// wraps this method with ephemeral public cursor handles so the internal keyset cursor never
+// leaves the server.
 func (s *Service) ListMetricAggregates(ctx context.Context, actor app.Actor, filter app.MetricAggregateFilter, page app.PageRequest) (app.ListResult[domain.MetricAggregate], error) {
 	if actor.Principal.IsAgent() || actor.Principal.ID == "" {
 		return app.ListResult[domain.MetricAggregate]{}, ErrForbidden

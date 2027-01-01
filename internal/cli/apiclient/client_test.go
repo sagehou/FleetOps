@@ -522,7 +522,7 @@ func TestNodeListDecodesContractShape(t *testing.T) {
 	}
 }
 
-func TestMetricsStubReportsContractGapWithoutRequest(t *testing.T) {
+func TestMetricsStubReportsCredentialGapWithoutRequest(t *testing.T) {
 	t.Parallel()
 
 	called := false
@@ -537,13 +537,13 @@ func TestMetricsStubReportsContractGapWithoutRequest(t *testing.T) {
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want *apiclient.Error", err)
 	}
-	if apiErr.Code != generated.ErrorCodeNotFound {
-		t.Errorf("code = %q, want the contract's not_found", apiErr.Code)
+	if apiErr.Code != generated.ErrorCodeUnauthenticated || apiErr.Recovery != "reauthenticate" {
+		t.Fatalf("code = %q recovery=%q, want unauthenticated/reauthenticate", apiErr.Code, apiErr.Recovery)
 	}
 	if called {
-		t.Error("the stub must not issue a request for an endpoint that does not exist")
+		t.Error("the stub must not issue a request without a human CLI credential contract")
 	}
-	if !strings.Contains(apiErr.Detail, "#3") || !strings.Contains(apiErr.Detail, "#32") {
-		t.Errorf("detail %q must name the owning Issues", apiErr.Detail)
+	if !strings.Contains(apiErr.Detail, "#142") || !strings.Contains(apiErr.Detail, "browser session") {
+		t.Errorf("detail %q must name the credential contract gap", apiErr.Detail)
 	}
 }

@@ -13,7 +13,7 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl health [live\|ready]` | `GET /api/v1/health/{live,ready}` | `HealthReport` |
 | `fleetopsctl nodes list` | `GET /api/v1/nodes` | `NodeList` |
 | `fleetopsctl node get <nodeId>` | `GET /api/v1/nodes/{nodeId}` | `Node` |
-| `fleetopsctl node metrics <nodeId>` | none yet — see [Contract gap](#contract-gap-node-metrics) | — |
+| `fleetopsctl node metrics <nodeId>` | none yet — pending human CLI credential contract; see [Contract gap](#contract-gap-node-metrics) | — |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
 | `fleetopsctl login` | `GET /api/v1/profile` (verification only) | `Profile` |
 | `fleetopsctl logout` | — local credential removal | — |
@@ -231,39 +231,17 @@ define it; the CLI's stored opaque credential is not a substitute for that contr
 
 ## Contract gap: node metrics
 
-Issue #13 lists `node metrics` among the first commands. **API v1 publishes no metric read
-endpoint.** The only metrics path in Issue #3's contract is the Agent-side upload at
-`/api/v1/agent/metrics/batches`; there is no node-scoped query.
+Issue #216 publishes the human REST operation `GET /api/v1/nodes/{nodeId}/metrics` with closed
+UTC window filters, exact series/label dimensions, bounded ephemeral public cursors and
+`{items: MetricBatchItem[], page_info: PageInfo}`. It accepts only a browser session cookie.
 
-Per `AGENTS.md`, a missing interface is a contract change, not something to invent in a client. The
-command therefore exists and is wired end to end, but it reports the gap:
-
-- it returns the contract's own `not_found` code and exit code `6`, which is exactly what a request
-  to an unpublished endpoint returns;
-- it performs **no HTTP request**, so it cannot silently look like "this node has no metrics";
-- the message names the proposed operation and the Issues that own it.
-
-**Proposed contract shape** (for #3 to accept or amend — the CLI makes no decision here):
-
-```
-GET /api/v1/nodes/{nodeId}/metrics?from=&to=&series=&limit=&cursor=
-  200 -> { "items": [MetricBatchItem], "page_info": PageInfo }
-```
-
-`MetricBatchItem` already exists in `telemetry.yaml`, including `labels`, `window_start`,
-`window_end`, `sample_count`, `min`/`max`/`avg`, `delta`/`rate_per_second` and
-`state_value`/`transitions`, so the response needs no new schema — only the path, the filters and
-the authorization rule. A rollup's identity is `(node, series_key, labels, window_end)`; the
-proposed query should expose `labels` as an exact dimension filter rather than folding two
-dimensions of one series into one result.
-
-**Owners:** [#3](https://github.com/sagehou/FleetOps/issues/3) defines the operation;
-[#32](https://github.com/sagehou/FleetOps/issues/32) owns the aggregation and downsampling semantics
-the query would expose. When either lands the endpoint, `apiclient.MetricsReader` gets a request
-implementation and `cmdNodeMetrics` starts returning rows; nothing else changes.
-
-That seam returns generated DTOs and takes no path or method argument, so it can never become a
-generic HTTP forwarder that bypasses the published contract.
+ADR-0012 (#142) keeps human CLI credentials unavailable until #8/#13 define a separate human
+credential issuance, MFA, storage, renewal, scope reduction and revocation contract. The CLI
+therefore keeps this command behind the replacement seam and reports `unauthenticated`
+(exit code `4`) without issuing a request; the CLI's stored Bearer credential cannot call a
+session-cookie REST operation. Once that credential contract is approved, `apiclient.MetricsReader`
+gets the request implementation with `--from`, `--to`, `--series`, `--labels`, `--limit`, `--order`
+and `--cursor` support while preserving one-page output and `page_info`.
 
 ## Internationalization
 
@@ -319,12 +297,12 @@ What runs today:
 
 What does **not** run yet, and why:
 
-- **A read-only query against the real Control Plane is pending.** `cmd/fleetops-controlplane` has
-  no HTTP listener yet; that arrives with Issue #4 (persistence) and Issue #8 (authentication). The
-  CLI is therefore exercised against an in-process server that serves the contract's documented
-  responses, not against the Control Plane process. When the listener lands, the acceptance item
-  "Actions can connect to a temporary Control Plane and complete read-only queries" is satisfied by
-  pointing `cli-integration` at the real binary; the assertions themselves do not change.
+- **A read-only query against the real Control Plane is pending the human CLI credential
+  contract.** The Control Plane HTTP listener and browser-session REST operations exist, but
+  ADR-0012 (#142) configures human REST for browser session cookies only and leaves human CLI
+  credential issuance/MFA/storage unavailable pending #8/#13 follow-up. The CLI is exercised
+  against an in-process server; connecting `cli-integration` to the real Control Plane requires
+  that credential contract first.
 
 All required verification runs in GitHub Actions; a local `go build`/`go vet` is convenience only,
 and tests and cross-builds are evidence that stays in CI.

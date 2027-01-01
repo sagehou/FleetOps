@@ -2972,6 +2972,19 @@
       ]
     },
     {
+      "operation_id": "listNodeMetrics",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/metrics",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listNodes",
       "method": "GET",
       "path": "/api/v1/nodes",

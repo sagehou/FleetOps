@@ -139,6 +139,20 @@ schemas:
         minimum: 0
         description: Number of state transitions observed in the window.
 
+  NodeMetricList:
+    type: object
+    description: Cursor-paginated stored metric rollups for one node.
+    required: [items, page_info]
+    additionalProperties: false
+    properties:
+      items:
+        type: array
+        maxItems: 200
+        items:
+          $ref: '#/schemas/MetricBatchItem'
+      page_info:
+        $ref: './common.yaml#/schemas/PageInfo'
+
   SamplingTier:
     type: string
     description: |

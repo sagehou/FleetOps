@@ -2020,6 +2020,13 @@ type NodeList struct {
 	PageInfo PageInfo `json:"page_info"`
 }
 
+// NodeMetricList is the generated Go form of the `NodeMetricList` schema.
+// Cursor-paginated stored metric rollups for one node.
+type NodeMetricList struct {
+	Items    []MetricBatchItem `json:"items"`
+	PageInfo PageInfo          `json:"page_info"`
+}
+
 // NodeStatus is the generated Go form of the `NodeStatus` enum.
 // Node lifecycle. Only the transitions declared in `x-fleetops-state-machine` are
 // accepted; every other assignment is rejected with `state_transition_rejected`.

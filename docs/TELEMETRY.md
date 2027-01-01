@@ -52,7 +52,7 @@ Deliberately **not** delivered:
 |---|---|
 | Hardware-backed keys, attestation and mTLS client certificates | #30 follow-up (rotation, key history, signed operation authorization and hybrid TLS policy are delivered; see [IDENTITY.md](IDENTITY.md)) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
-| Cross-metric analytical queries and a metrics read endpoint | #3 contract follow-up (policy-driven joint judgment and the server aggregate store are delivered; see below) |
+| Cross-metric analytical queries beyond the node metrics read endpoint | #3 contract follow-up (policy-driven joint judgment, the server aggregate store and the #216 server/API node metrics query are delivered; the CLI part of #216 remains open pending the human CLI credential contract in ADR-0012) |
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 | systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
@@ -172,8 +172,9 @@ Detection is local, rolling and dimensioned by series plus labels:
   `metric_aggregates`; migration `adaptive/0036` adds the `labels` JSON column to the primary
   key and the `(node_id, series_key, labels, window_end)` read index. `Service.ListMetricAggregates`
   is the authorized human read path keyed by `(node, series_key, labels, window_end)` with
-  `nodes.metrics.read` and node scope; API v1 still publishes no metrics query route, so no
-  adapter invents one. Within a node the internal read orders by series, canonical
+  `nodes.metrics.read` and node scope; the public human REST operation
+  `GET /api/v1/nodes/{nodeId}/metrics` (Issue #216) calls `ListNodeMetrics` with opaque
+  server-side cursor handles. Within a node the internal read orders by series, canonical
   labels, window end, batch ID and window start. The last key separates windows
   ending together in one batch. Each page applies the current node grant. The
   opaque cursor now encodes all five values as a JSON array. A caller holding
@@ -239,7 +240,9 @@ includes both endpoints and compares the UTC end of each stored window, even if 
 started before the range. It never splits or recomputes a rollup. A range spans at most
 24 hours and has a five-second application deadline per page. Pages contain at most
 200 rows. Repeat the same filter and order with each cursor. Scope is checked again
-on every page. This internal human read path has no public HTTP route.
+on every page. The public human REST route is `GET /api/v1/nodes/{nodeId}/metrics` (below);
+it wraps this internal read with ephemeral public cursor handles and rechecks current node
+or group membership before each page.
 
 ## Per-category retention
 
@@ -404,3 +407,27 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 | Policy-derived expiry and joint threshold | `TestBaselineExpiryIsDerivedFromPolicy`, `TestJointWarningThresholdIsPolicyDriven` |
 | Per-category Control Plane retention | `TestRetentionCategoriesExpireIndependently` |
 | The liveness sweep has an owned, stoppable lifecycle | `TestSweeperRunsOnStartAndStopsCleanly`, `TestSweeperRejectsASecondStart`, `TestSweeperKeepsRunningAfterAFailedSweep` |
+| Human node metrics query pagination, cursor binding, bounds and scope recheck | `TestListNodeMetricsPagesAndBindsCursor`, `TestListNodeMetricsWindowDefaultsAndBounds`, `TestListNodeMetricsRestartInvalidatesPublicCursor`, `TestListNodeMetricsGroupScopeAndEmptyVisibility`, `TestMetricCursorStoreIsBoundedAndExpires`, `TestNodeMetricsRouteParsesQueryAndMapsResponse`, `TestNodeMetricsRouteRejectsInvalidQueryWithoutServiceCall`, `TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage`, `TestNodeMetricsRouteMapsEveryRollupShapeAndLabelPresence`, `TestNodeMetricsRouteRedactsSensitiveQueryValues` |
+
+## Node metrics query (#216)
+
+`GET /api/v1/nodes/{nodeId}/metrics` is the human REST read path for stored rollups. It accepts
+only the browser session cookie (Agent, MCP and mixed credentials are refused), requires
+`nodes.metrics.read` and current node scope on every page, and returns
+`{items: [MetricBatchItem], page_info: PageInfo}`. `from`/`to` are UTC Timestamp values matched
+as a closed interval on `window_end`, at most 24 hours wide; both omitted use the latest hour,
+and one explicit endpoint fills the other by one hour. `series` is an exact match, `labels` is
+one URL-encoded JSON object of string values (`{}` matches only unlabelled rows, omitted matches
+every dimension), and duplicate query parameters, duplicate label keys, non-string label values
+and unknown parameters are rejected with `422 validation_failed`. `limit` is 1–200 (default 50)
+and `order` is `asc`/`desc` (default `desc`).
+
+The public cursor is an opaque ephemeral handle (`mc_…`) stored in a bounded in-memory table
+(1024 entries, 5-minute TTL) bound to the caller, node, series, exact labels, order and the first
+resolved interval. Unknown, expired, tampered, cross-query, cross-user and post-restart handles
+return `422 validation_failed` with `recovery: refresh_cursor`; the internal keyset cursor that
+contains labels and batch IDs is never returned or logged. A permission or scope revocation is
+rechecked on every continuation and fails with `403 permission_denied`. Issue #216 keeps the
+CLI part open: ADR-0012 (#142) leaves human CLI credentials unavailable pending a separate
+issuance/MFA/storage contract, so `fleetopsctl node metrics` reports `unauthenticated` without
+issuing a request and does not yet expose server pagination (`docs/CLI.md` records the gap).
