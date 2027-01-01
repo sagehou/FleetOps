@@ -810,9 +810,10 @@ type TaskStepConfirmation struct {
 	AuditID        string
 }
 
-// An empty Task with a zero ServerTime means the long poll elapsed. Refusals counts the candidates
-// that were considered and refused, keyed by the stable claim reason, so an Agent that keeps
-// polling against work it can never run produces a diagnosable log instead of silence.
+// TaskClaim is the result of one claim attempt. An empty Task with a zero ServerTime means the
+// long poll elapsed. Refusals counts the candidates that were considered and refused, keyed by the
+// stable claim reason, so an Agent that keeps polling against work it can never run produces a
+// diagnosable log instead of silence.
 type TaskClaim struct {
 	Task        *domain.Task
 	ServerTime  domain.Timestamp

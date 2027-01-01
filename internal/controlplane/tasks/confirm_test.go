@@ -18,14 +18,16 @@ import (
 
 // seedConfirmableRunningTask builds a plan whose single step has exactly one resource target,
 // submits it, claims it and records the running checkpoint that must precede confirmation.
-func seedConfirmableRunningTask(t *testing.T, h *harness, planID, taskType, stepID, operation, resourceID string) app.TaskStepConfirmationRequest {
+func seedConfirmableRunningTask(t *testing.T, h *harness) app.TaskStepConfirmationRequest {
 	t.Helper()
-	return seedConfirmableRunningTaskWith(t, h, operator(), planID, taskType, stepID, operation, resourceID)
+	return seedConfirmableRunningTaskWith(t, h, operator(),
+		domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
 }
 
 func seedConfirmableRunningTaskWith(t *testing.T, h *harness, submitter app.Actor,
-	planID, taskType, stepID, operation, resourceID string) app.TaskStepConfirmationRequest {
+	taskType, stepID, operation, resourceID string) app.TaskStepConfirmationRequest {
 	t.Helper()
+	planID := testPlanID
 	targets := fmt.Sprintf(`[{"scope_type":"node","scope_id":%q},{"scope_type":"resource","scope_id":%q}]`,
 		testNodeID, resourceID)
 	steps := fmt.Sprintf(`[{"step_id":%q,"operation":%q,"depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`,
@@ -93,8 +95,7 @@ func TestWriteConfirmationIssuesReplaysAndSurvivesRestart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHarness(t)
-	request := seedConfirmableRunningTask(t, h, testPlanID,
-		domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+	request := seedConfirmableRunningTask(t, h)
 	actor := resolvedAgentActor(t, h)
 
 	first, err := h.engine.ConfirmTaskStep(ctx, actor, request)
@@ -145,8 +146,7 @@ func TestWriteConfirmationRefusesKeyReuseWithDifferentContent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHarness(t)
-	request := seedConfirmableRunningTask(t, h, testPlanID,
-		domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+	request := seedConfirmableRunningTask(t, h)
 	now := h.clock.Now()
 	if err := h.store.Tasks().CreateTaskStepConfirmation(ctx, persistence.TaskStepConfirmation{
 		TaskID: request.TaskID, Attempt: request.Attempt, StepID: request.StepID, SubOperation: 0,
@@ -177,7 +177,7 @@ func TestWriteConfirmationRefusesUnprovableEffectSet(t *testing.T) {
 	setAgentHostWritePermissions(t, h, domain.PermissionSystemdUnitWrite, domain.PermissionSystemdDaemonReload)
 	submitter := operator()
 	submitter.Permissions = append(submitter.Permissions, domain.PermissionSystemdDaemonReload)
-	request := seedConfirmableRunningTaskWith(t, h, submitter, testPlanID,
+	request := seedConfirmableRunningTaskWith(t, h, submitter,
 		domain.OperationSystemdDaemonReload, "reload", domain.OperationSystemdDaemonReload, testSystemdResource)
 	_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
 	requireTaskAuthCode(t, err, app.AuthCodePreconditionFailed)
@@ -213,8 +213,7 @@ func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) 
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		request.Attempt = 2
 		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
 		requireTaskAuthCode(t, err, app.AuthCodeStateTransitionRejected)
@@ -224,8 +223,7 @@ func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) 
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		actor := resolvedAgentActor(t, h)
 		if _, err := h.engine.ConfirmTaskStep(ctx, actor, request); err != nil {
 			t.Fatalf("issue confirmation: %v", err)
@@ -241,8 +239,7 @@ func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) 
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		h.clock.Advance(tasks.DefaultLease + time.Second)
 		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
 		requireTaskAuthCode(t, err, app.AuthCodeStateTransitionRejected)
@@ -252,8 +249,7 @@ func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) 
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		actor := resolvedAgentActor(t, h)
 		setAgentHostWritePermissions(t, h)
 		_, err := h.engine.ConfirmTaskStep(ctx, actor, request)
@@ -267,8 +263,7 @@ func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) 
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		if _, err := h.engine.CancelTask(ctx, operator(), request.TaskID,
 			app.CancellationReason{Code: "operator_request"}); err != nil {
 			t.Fatalf("cancel task: %v", err)
@@ -281,8 +276,7 @@ func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) 
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		_, err := h.engine.ConfirmTaskStep(ctx, agentActor(testOtherAgent), request)
 		requireTaskAuthCode(t, err, app.AuthCodePermissionDenied)
 		requireNoConfirmationRow(t, h, request)
@@ -295,8 +289,7 @@ func TestWriteConfirmationRefusesTargetMismatchAndGraphDrift(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		request.ResourceIDs = []domain.ResourceID{"another-resource"}
 		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
 		requireTaskAuthCode(t, err, app.AuthCodePermissionDenied)
@@ -306,8 +299,7 @@ func TestWriteConfirmationRefusesTargetMismatchAndGraphDrift(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		request := seedConfirmableRunningTask(t, h, testPlanID,
-			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request := seedConfirmableRunningTask(t, h)
 		actor := resolvedAgentActor(t, h)
 		duplicate := request
 		duplicate.ResourceIDs = []domain.ResourceID{testSystemdResource, testSystemdResource}
@@ -334,8 +326,7 @@ func TestWriteConfirmationRefusesTargetMismatchAndGraphDrift(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			h := newHarness(t)
-			request := seedConfirmableRunningTask(t, h, testPlanID,
-				domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+			request := seedConfirmableRunningTask(t, h)
 			if _, err := h.store.Database().Writer().ExecContext(ctx, drift.update, drift.args...); err != nil {
 				t.Fatalf("apply drift: %v", err)
 			}
@@ -351,8 +342,7 @@ func TestWriteConfirmationPersistsCanonicalResourceSet(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHarness(t)
-	request := seedConfirmableRunningTask(t, h, testPlanID,
-		domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+	request := seedConfirmableRunningTask(t, h)
 	if _, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request); err != nil {
 		t.Fatalf("issue confirmation: %v", err)
 	}
@@ -466,8 +456,9 @@ type confirmPlanImpactJSON struct {
 	Blocked            []any  `json:"blocked_relationships"`
 }
 
-func insertConfirmationImpactPlan(t *testing.T, h *harness, planID string,
+func insertConfirmationImpactPlan(t *testing.T, h *harness,
 	impact domain.ImpactSnapshot, provenance domain.PlanImpactProvenance) {
+	planID := testPlanID
 	t.Helper()
 	targets := []domain.ResourceScope{
 		{Type: contract.ScopeTypeNode, ID: testNodeID},
@@ -506,13 +497,13 @@ func insertConfirmationImpactPlan(t *testing.T, h *harness, planID string,
 	}
 	for _, item := range impact.DirectlyChanged {
 		impactDoc.DirectlyChanged = append(impactDoc.DirectlyChanged, map[string]any{
-			"resource_id": string(item.ResourceID), "kind": string(item.Kind),
+			"resource_id": item.ResourceID, "kind": string(item.Kind),
 			"confidence": string(item.Confidence), "path": item.Path,
 		})
 	}
 	for _, item := range impact.IndirectlyAffected {
 		impactDoc.IndirectlyAffected = append(impactDoc.IndirectlyAffected, map[string]any{
-			"resource_id": string(item.ResourceID), "kind": string(item.Kind),
+			"resource_id": item.ResourceID, "kind": string(item.Kind),
 			"confidence": string(item.Confidence), "path": item.Path,
 		})
 	}
@@ -521,7 +512,7 @@ func insertConfirmationImpactPlan(t *testing.T, h *harness, planID string,
 		"types": provenance.Types, "graph_version": provenance.GraphVersion,
 	}
 	if len(provenance.Seeds) > 0 {
-		provenanceDoc["seeds"] = []string(provenance.Seeds)
+		provenanceDoc["seeds"] = provenance.Seeds
 	}
 	marshal := func(value any) string {
 		encoded, marshalErr := json.Marshal(value)
@@ -583,7 +574,7 @@ func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
 				Path:       []domain.ResourceID{testSystemdResource, testSecondSystemdResource},
 			}},
 		}
-		insertConfirmationImpactPlan(t, h, testPlanID, impact, domain.PlanImpactProvenance{
+		insertConfirmationImpactPlan(t, h, impact, domain.PlanImpactProvenance{
 			Source: domain.PlanImpactSourceEmpty, GraphVersion: domain.ImpactSnapshotDigest(impact),
 		})
 		request := run(t, h)
@@ -603,7 +594,7 @@ func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
 				Confidence: contract.ImpactConfidenceActive, Path: []domain.ResourceID{testSecondSystemdResource},
 			}},
 		}
-		insertConfirmationImpactPlan(t, h, testPlanID, impact, domain.PlanImpactProvenance{
+		insertConfirmationImpactPlan(t, h, impact, domain.PlanImpactProvenance{
 			Source: domain.PlanImpactSourceEmpty, GraphVersion: domain.ImpactSnapshotDigest(impact),
 		})
 		request := run(t, h)
@@ -615,7 +606,7 @@ func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		h := newHarness(t)
-		insertConfirmationImpactPlan(t, h, testPlanID, emptyImpact, domain.PlanImpactProvenance{
+		insertConfirmationImpactPlan(t, h, emptyImpact, domain.PlanImpactProvenance{
 			Source: domain.PlanImpactSourceCaller, GraphVersion: emptyDigest,
 		})
 		request := run(t, h)
@@ -628,7 +619,7 @@ func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
 		ctx := t.Context()
 		stub := &confirmImpactStub{snapshot: emptyImpact}
 		h := newHarnessWith(t, func(cfg *tasks.Config) { cfg.Impact = stub })
-		insertConfirmationImpactPlan(t, h, testPlanID, emptyImpact, domain.PlanImpactProvenance{
+		insertConfirmationImpactPlan(t, h, emptyImpact, domain.PlanImpactProvenance{
 			Source: domain.PlanImpactSourceGraph, Seeds: []domain.ResourceID{testSystemdResource},
 			Depth: 1, GraphVersion: emptyDigest,
 		})
@@ -656,7 +647,7 @@ func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
 		ctx := t.Context()
 		stub := &confirmImpactStub{snapshot: emptyImpact}
 		h := newHarnessWith(t, func(cfg *tasks.Config) { cfg.Impact = stub })
-		insertConfirmationImpactPlan(t, h, testPlanID, emptyImpact, domain.PlanImpactProvenance{
+		insertConfirmationImpactPlan(t, h, emptyImpact, domain.PlanImpactProvenance{
 			Source: domain.PlanImpactSourceGraph, Seeds: []domain.ResourceID{testSystemdResource},
 			Depth: 1, GraphVersion: emptyDigest,
 		})

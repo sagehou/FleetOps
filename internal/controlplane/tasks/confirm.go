@@ -80,7 +80,7 @@ func (s *Service) ConfirmTaskStep(ctx context.Context, actor app.Actor, input ap
 			!now.Before(latest.LeaseExpiresAt) || !now.Before(latest.ClaimedAt.Add(s.maxAttempt)) {
 			return persistence.ErrLeaseLost
 		}
-		if task.PlanID == nil || strings.TrimSpace(string(*task.PlanID)) == "" {
+		if task.PlanID == nil || strings.TrimSpace(*task.PlanID) == "" {
 			return app.NewAuthError(app.AuthCodePreconditionFailed, "the task has no approved plan")
 		}
 		storedPlan, err := repos.Tasks().GetStoredPlan(ctx, *task.PlanID)
@@ -330,7 +330,7 @@ func validateConfirmationRequest(input app.TaskStepConfirmationRequest) ([]domai
 	}
 	resources := append([]domain.ResourceID(nil), input.ResourceIDs...)
 	for _, id := range resources {
-		if strings.TrimSpace(string(id)) == "" {
+		if strings.TrimSpace(id) == "" {
 			return nil, validationError("resource_ids", "a resource id is required")
 		}
 	}
@@ -356,7 +356,7 @@ func planConfirmationTargets(plan domain.Plan) (domain.NodeID, []domain.Resource
 			}
 			nodeID = target.ID
 		case contract.ScopeTypeResource:
-			resources = append(resources, domain.ResourceID(target.ID))
+			resources = append(resources, target.ID)
 		default:
 			return "", nil, fmt.Errorf("unsupported target scope %q", target.Type)
 		}
@@ -383,7 +383,7 @@ func validateConfirmationImpact(plan domain.Plan) error {
 	targets := make(map[domain.ResourceID]struct{}, len(plan.Targets))
 	for _, target := range plan.Targets {
 		if target.Type == contract.ScopeTypeResource {
-			targets[domain.ResourceID(target.ID)] = struct{}{}
+			targets[target.ID] = struct{}{}
 		}
 	}
 	for _, changed := range plan.Impact.DirectlyChanged {
@@ -442,7 +442,7 @@ func (s *Service) precheckConfirmationImpact(ctx context.Context, actor app.Acto
 		if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != actor.Principal.ID {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the task is not leased to this Agent")
 		}
-		if task.PlanID == nil || strings.TrimSpace(string(*task.PlanID)) == "" {
+		if task.PlanID == nil || strings.TrimSpace(*task.PlanID) == "" {
 			return app.NewAuthError(app.AuthCodePreconditionFailed, "the task has no approved plan")
 		}
 		stored, err := repos.Tasks().GetStoredPlan(ctx, *task.PlanID)
@@ -487,16 +487,13 @@ type writeConfirmationBinding struct {
 }
 
 func writeConfirmationBindingDigest(input app.TaskStepConfirmationRequest, resources []domain.ResourceID) (string, error) {
-	ids := make([]string, 0, len(resources))
-	for _, id := range resources {
-		ids = append(ids, string(id))
-	}
+	ids := append([]string(nil), resources...)
 	encoded, err := json.Marshal(writeConfirmationBinding{
-		TaskID:            string(input.TaskID),
+		TaskID:            input.TaskID,
 		Attempt:           input.Attempt,
 		StepID:            input.StepID,
 		SubOperation:      input.SubOperation,
-		AgentID:           string(input.AgentID),
+		AgentID:           input.AgentID,
 		Operation:         input.Operation,
 		ParametersHash:    input.ParametersHash,
 		PlanFingerprint:   input.PlanFingerprint,

@@ -91,12 +91,12 @@ func claimConfirmTask(t *testing.T, server *taskRouteServer, taskID domain.TaskI
 	}
 	var claim generated.AgentTaskClaimResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &claim); err != nil || len(claim.Tasks) != 1 ||
-		string(claim.Tasks[0].ID) != string(taskID) {
+		string(claim.Tasks[0].ID) != taskID {
 		t.Fatalf("claim response = %s, err=%v", response.Body.String(), err)
 	}
 	progressBody := fmt.Sprintf(`{"task_id":%q,"agent_id":%q,"attempt":1,"reported_at":%q,"progress_percent":10}`,
-		string(taskID), routeAgentID, routeNow.Format(time.RFC3339Nano))
-	response = postAgent(t, server, "/api/v1/agent/tasks/"+string(taskID)+"/progress", progressBody)
+		taskID, routeAgentID, routeNow.Format(time.RFC3339Nano))
+	response = postAgent(t, server, "/api/v1/agent/tasks/"+taskID+"/progress", progressBody)
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("start confirmation task: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -118,7 +118,7 @@ func TestConfirmTaskStepRouteIssuesSingleUsePermit(t *testing.T) {
 	t.Parallel()
 	server, store, _, taskID := newConfirmRouteFixture(t)
 	task := claimConfirmTask(t, server, taskID)
-	path := "/api/v1/agent/tasks/" + string(taskID) + "/steps/restart/confirm"
+	path := "/api/v1/agent/tasks/" + taskID + "/steps/restart/confirm"
 	body := confirmationBody(t, task, "restart", routeAgentID)
 
 	unknownField := postAgent(t, server, path, strings.Replace(body, "{", `{"extra":true,`, 1))
@@ -168,7 +168,7 @@ func TestConfirmTaskStepRouteIssuesSingleUsePermit(t *testing.T) {
 		t.Fatalf("write confirmation audit events = %d, want 1", count)
 	}
 
-	mismatched := postAgent(t, server, "/api/v1/agent/tasks/"+string(taskID)+"/steps/other/confirm", body)
+	mismatched := postAgent(t, server, "/api/v1/agent/tasks/"+taskID+"/steps/other/confirm", body)
 	if mismatched.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("step mismatch status=%d body=%s", mismatched.Code, mismatched.Body.String())
 	}
@@ -183,7 +183,7 @@ func TestConfirmTaskStepRouteIssuesSingleUsePermit(t *testing.T) {
 		t.Fatalf("list denial audit events: %v", err)
 	}
 	if len(denials.Items) != 1 || denials.Items[0].Actor.AgentID == nil ||
-		string(*denials.Items[0].Actor.AgentID) != routeAgentID ||
+		*denials.Items[0].Actor.AgentID != routeAgentID ||
 		denials.Items[0].Detail["reason"] != "agent_403" {
 		t.Fatalf("confirmation denial audit = %+v, want one agent_403 event", denials.Items)
 	}

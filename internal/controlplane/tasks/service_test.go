@@ -332,11 +332,8 @@ func adminActor() app.Actor {
 
 // agentActor builds the authenticated Agent principal for one of the seeded identities.
 //
-// The parameter stays even though every current caller passes the first Agent: the second seeded
-// identity is what proves a claim cannot be made on another Agent's behalf, and a helper that
-// hard-coded the first id could not express that.
-//
-//nolint:unparam // the identity is the point of the helper; see above.
+// The parameter stays because callers use both seeded identities: a claim for one Agent must not
+// authorize another, and a helper that hard-coded the first id could not express that.
 func agentActor(agentID string) app.Actor {
 	owner := domain.UserID(testUserID)
 	return app.Actor{
