@@ -42,8 +42,23 @@ func TestAgentStartupSignedTask(t *testing.T) {
 
 	browser := bootstrapOwnerSession(ctx, t, c, topo, controlPlaneURL)
 	node := createMCPNode(ctx, c, browser, "agent-startup-owned", "agent-startup-node")
+	// A global policy is required: without one the Control Plane has no config
+	// revision to publish, and the Agent would claim with its empty default set.
+	status, raw, err := browser.do(ctx, http.MethodPost, "/api/v1/collection-policies", generated.CollectionPolicyCreate{
+		Name:       "agent-startup-global",
+		Scope:      generated.CollectionPolicyScopeGlobal,
+		Categories: []generated.MetricCategory{generated.MetricCategoryBasic},
+		Sampling: generated.SamplingPolicy{
+			NormalSeconds: 10, AnomalySeconds: 5, SevereAnomalySeconds: 5,
+		},
+		Upload: generated.UploadPolicy{
+			NormalSeconds: 60, AnomalySeconds: 60, SevereAnomalyInitialSeconds: 60,
+		},
+	}, "agent-startup-policy-create")
+	c.Require(err == nil && status == http.StatusCreated, "create the global collection policy: status=%d err=%v body=%s",
+		status, err, problemText(raw))
 	agentID, agentKey := enrollMCPAgent(ctx, t, c, topo, browser, node.ID, binaries, controlPlaneURL)
-	c.Step("enrolled the real Agent %s on node %s", agentID, node.ID)
+	c.Step("created one global collection policy and enrolled the real Agent %s on node %s", agentID, node.ID)
 
 	// Capabilities without a host write grant: the lifecycle capability alone must
 	// never let the Agent claim the approved restart.
@@ -60,7 +75,7 @@ func TestAgentStartupSignedTask(t *testing.T) {
 		{Kind: generated.AgentCapabilityKindLogStream},
 		{Kind: generated.AgentCapabilityKindConfigSnapshot},
 	}}
-	status, raw, err := browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/capabilities", grant, "")
+	status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/capabilities", grant, "")
 	c.Require(err == nil && status == http.StatusOK, "granting systemd_lifecycle returned status=%d err=%v body=%s",
 		status, err, problemText(raw))
 
@@ -96,6 +111,14 @@ func TestAgentStartupSignedTask(t *testing.T) {
 
 	// --- production startup with capability but no write grant: zero side effects ---
 	first := startStoredAgentRuntime(ctx, t, c, topo, controlPlaneURL, helperSocket, observer)
+	agentProbe, err := newSQLiteProbe(filepath.Join(topo.AgentDataDir(), "agent-state.db"))
+	c.NoError(err, "open the Agent database for the accepted configuration")
+	defer func() { _ = agentProbe.close() }()
+	_, err = waitForCount(ctx, agentProbe,
+		`SELECT COUNT(*) FROM agent_config_revision
+		 WHERE singleton = 1 AND revision >= 1 AND enabled_capabilities LIKE '%systemd_lifecycle%'`,
+		30*time.Second)
+	c.Require(err == nil, "the Agent did not accept a configuration carrying systemd_lifecycle: %v", err)
 	probe, err := newSQLiteProbe(filepath.Join(topo.ControlPlaneDataDir(), "fleetops.db"))
 	c.NoError(err, "open the Control Plane database for the denial observation")
 	defer func() { _ = probe.close() }()

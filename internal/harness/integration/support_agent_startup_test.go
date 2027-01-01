@@ -57,11 +57,18 @@ func exerciseAgentStartup(ctx context.Context, c *caseRecorder, binary, dir stri
 	out := bytes.TrimSpace(run("", "-check", "-allow-insecure-http"))
 	var report health.Report
 	c.NoError(json.Unmarshal(out[bytes.LastIndexByte(out, '\n')+1:], &report), "decode enrolled Agent diagnostic")
-	// The production startup builds the signed task client from the stored identity
-	// and key (#169). The --check diagnostic wires no host executor, so the loop stays
-	// disabled for the missing executor instead of the missing transport.
 	poll := report.Capabilities["task_poll"]
+	c.Require(report.State == "ok" && poll.State == "unavailable" && poll.Detail == "disabled_polling_off",
+		"enrolled Agent must keep task polling off unless it is explicitly enabled")
+	c.Step("restored Agent key passed local readiness with task polling off by default (disabled_polling_off)")
+
+	// Opting in builds the signed task client from the stored identity and key (#169).
+	// The --check diagnostic wires no host executor, so the loop stays disabled there.
+	out = bytes.TrimSpace(run("", "-check", "-allow-insecure-http", "-task-polling"))
+	report = health.Report{}
+	c.NoError(json.Unmarshal(out[bytes.LastIndexByte(out, '\n')+1:], &report), "decode opted-in Agent diagnostic")
+	poll = report.Capabilities["task_poll"]
 	c.Require(report.State == "ok" && poll.State == "unavailable" && poll.Detail == "disabled_no_executor",
-		"enrolled Agent must distinguish local readiness from disabled task polling")
-	c.Step("restored Agent key passed local readiness with the stored task client present and task_poll disabled_no_executor")
+		"opted-in Agent must build the stored task client and stop at the missing executor")
+	c.Step("with -task-polling the stored task client exists and task_poll reports disabled_no_executor")
 }

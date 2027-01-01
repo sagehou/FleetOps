@@ -204,6 +204,7 @@ func newTaskPeer(t *testing.T) (*taskPeer, Options) {
 		DataDir:             dir,
 		Logger:              slog.New(slog.DiscardHandler),
 		AllowInsecureHTTP:   true,
+		TaskPolling:         true,
 		TaskPollWaitSeconds: 1,
 		Now:                 func() time.Time { return peer.now },
 	}

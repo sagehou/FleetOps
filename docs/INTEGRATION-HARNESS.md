@@ -247,9 +247,11 @@ metrics-separation cases.
 ### Agent startup task execution (Issue #169)
 
 `e2e/agent-startup-signed-task` starts the production Agent runtime from the
-enrolled data directory without injecting a task client, so the runtime must build
-the signed transport from the stored identity and key. It enrolls the real Agent
-binary, grants only the lifecycle capability, and starts the runtime against the
+enrolled data directory without injecting a task client, with the explicit
+`TaskPolling` opt-in, so the runtime must build the signed transport from the stored
+identity and key. It enrolls the real Agent binary, grants the discovery and
+telemetry capabilities plus `systemd_lifecycle` with no host write permission, and
+starts the runtime against the
 real Control Plane binary and a restricted helper on a private Unix socket whose
 host simulates one `nginx.service` unit. The first approved task must be refused
 with an audited denial, no lease and only the helper handshake in its audit log.

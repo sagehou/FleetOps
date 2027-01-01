@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,13 +47,23 @@ func (u *agentStartupUnit) Run(_ context.Context, argv []string) ([]byte, error)
 	}
 	switch argv[0] {
 	case "list-units":
+		if !slices.Equal(argv, []string{"list-units", "--all", "--no-legend", "--plain", "--", "nginx.service"}) {
+			return nil, fmt.Errorf("unexpected list-units argv: %v", argv)
+		}
 		return []byte("nginx.service\n"), nil
 	case "show":
+		if len(argv) != 6 || argv[1] != "--no-pager" || argv[2] != "--timestamp=us+utc" ||
+			!strings.HasPrefix(argv[3], "--property=") || argv[4] != "--" || argv[5] != "nginx.service" {
+			return nil, fmt.Errorf("unexpected show argv: %v", argv)
+		}
 		if u.restarts == 0 {
 			return []byte("Id=nginx.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nUnitFileState=enabled\n"), nil
 		}
 		return []byte("Id=nginx.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n"), nil
 	case "restart":
+		if len(argv) < 3 || argv[len(argv)-2] != "--" || argv[len(argv)-1] != "nginx.service" {
+			return nil, fmt.Errorf("unexpected restart argv: %v", argv)
+		}
 		u.restarts++
 		records := u.audit.Records()
 		if len(records) == 0 || records[len(records)-1].Phase != "accepted" {
@@ -157,6 +168,7 @@ func startStoredAgentRuntime(ctx context.Context, t *testing.T, c *caseRecorder,
 		SystemdScope:        scope,
 		Host:                adapters.Host{Systemd: observer},
 		PrivilegedHelper:    &agent.PrivilegedHelperOptions{SocketPath: helperSocket, Mode: agent.PrivilegedHelperModeRequired, Timeout: 5 * time.Second},
+		TaskPolling:         true,
 		TaskPollWaitSeconds: 1,
 	})
 	c.NoError(err, "start the Agent runtime from the stored enrollment")
@@ -207,6 +219,7 @@ func waitForTaskStatus(ctx context.Context, c *caseRecorder, browser *acceptance
 		}
 		select {
 		case <-ctx.Done():
+			c.Fail("task %s stayed %s while waiting for %s: %v", taskID, task.Status, want, ctx.Err())
 			return task
 		case <-time.After(200 * time.Millisecond):
 		}

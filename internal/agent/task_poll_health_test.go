@@ -85,15 +85,19 @@ func requirePollDetail(t *testing.T, runtime *Runtime, want string) {
 
 func TestTaskPollingDisabledAtStartup(t *testing.T) {
 	t.Parallel()
-	for _, detail := range []string{"disabled_no_transport", "disabled_no_identity", "disabled_no_executor"} {
+	for _, detail := range []string{"disabled_polling_off", "disabled_no_transport", "disabled_no_identity", "disabled_no_executor"} {
 		t.Run(detail, func(t *testing.T) {
 			directory := t.TempDir()
 			client := &fakeTaskClient{}
 			options := Options{}
-			if detail != "disabled_no_transport" {
+			switch detail {
+			case "disabled_no_transport":
+				// Opted in, but the Agent is not enrolled so no signed client exists.
+				options.TaskPolling = true
+			case "disabled_no_identity":
 				options.TaskClient = client
-			}
-			if detail == "disabled_no_executor" {
+			case "disabled_no_executor":
+				options.TaskClient = client
 				seedPollIdentity(t, directory)
 				options.Fetcher = pollTestFetcher{}
 			}
@@ -117,9 +121,10 @@ func TestTaskPollingRequiresStoredKey(t *testing.T) {
 	seedPollIdentity(t, directory)
 	ctx := context.Background()
 	options := Options{
-		DataDir:   directory,
-		Logger:    slog.New(slog.DiscardHandler),
-		ServerURL: "https://control.invalid",
+		DataDir:     directory,
+		Logger:      slog.New(slog.DiscardHandler),
+		ServerURL:   "https://control.invalid",
+		TaskPolling: true,
 	}
 	runtime, err := New(ctx, options)
 	if runtime != nil {

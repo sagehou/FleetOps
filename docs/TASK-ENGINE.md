@@ -697,11 +697,14 @@ guard against repeating a side effect.
 ### Stored Agent transport (#169)
 
 The standalone Agent builds one signed HTTP client from the enrolled identity and
-key and uses it for telemetry, configuration and task polling. The runtime assigns
-that client to the task loop; an explicitly injected client keeps precedence. An
-Agent with no enrolled identity has no task transport and does not poll. The signed
-loop uses temporary SQLite state, a temporary identity key and a loopback HTTP
-peer. All host effects are simulated.
+key and uses it for telemetry, configuration and, with the explicit `-task-polling`
+opt-in, task polling (#169). The runtime assigns that client to the task loop only
+when polling is opted in; an explicitly injected client keeps precedence and needs
+no flag. Task polling stays off by default so production polling remains disabled
+until #291's per-write confirmation is deployed. An Agent with no enrolled identity
+has no task transport and does not poll. The signed loop uses temporary SQLite
+state, a temporary identity key and a loopback HTTP peer. All host effects are
+simulated.
 
 - `TestSignedClaimRefreshesCapabilities` checks the next signed claim after
   applying, narrowing, rejecting a stale revision and restoring a policy.
@@ -742,9 +745,14 @@ peer. All host effects are simulated.
 - `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
   disables polling even with the stored task client present, and an injected client
   takes precedence.
-- `TestTaskPollingRequiresStoredKey` opens an enrolled Agent with no executor: the
-  health report must say `disabled_no_executor`, which is only reachable after the
-  runtime built the task client from the stored key.
+- `TestTaskPollingRequiresStoredKey` opts in to polling and opens an enrolled Agent
+  with no executor: the health report must say `disabled_no_executor`, which is only
+  reachable after the runtime built the task client from the stored key.
+- `TestTaskPollingDisabledAtStartup` keeps the four states distinct:
+  `disabled_polling_off` without the opt-in, `disabled_no_transport` when an opted-in
+  Agent has no enrollment, `disabled_no_identity` for an injected client without an
+  enrollment record and `disabled_no_executor` for an enrolled Agent without an
+  executor.
 
 In the integration job, `TestMCPProductTransport` enrolls the Agent binary and
 uses its stored key with the signed HTTP client and an explicitly constructed
@@ -762,9 +770,10 @@ No host command runs.
 
 `TestMCPProductTransport` constructs the loop and helper client explicitly. The
 separate `TestAgentStartupSignedTask` case opens the production runtime from the
-enrolled data directory without injecting a task client, connects the required
-restricted helper over its Unix socket and lets the runtime claim, run and report
-one approved restart through the signed stored transport. A capability-only claim
+enrolled data directory without injecting a task client, enables the explicit
+`TaskPolling` opt-in, connects the required restricted helper over its Unix socket
+and lets the runtime claim, run and report one approved restart through the signed
+stored transport. A capability-only claim
 must be audited as denied with no lease and only the helper handshake recorded;
 after the explicit `systemd.unit.write` grant one restart must succeed with matching
 helper acceptance and result records and three Control Plane audit transitions.
