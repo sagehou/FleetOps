@@ -231,9 +231,12 @@ This protects the same signed invocation. An Agent can sign another request
 with a fresh nonce. The separately approved short-lived, one-use Control
 Plane permission must also bind the logical operation before #169 can start
 production polling; until then `-task-polling` stays off by default and must
-not be enabled. Revocation committed first must deny confirmation. An
-already issued permission has a bounded start window for one operation.
-An unknown outcome requires manual reconciliation.
+not be enabled. The server now issues that permit through
+`POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm` and stores it in
+`task_step_confirmations`; requiring it in the Agent and persisting consumed
+confirmation ids in the helper remain open under #291. Revocation committed
+first must deny confirmation. An already issued permission has a bounded start
+window for one operation. An unknown outcome requires manual reconciliation.
 
 ## Relationship to the Agent
 

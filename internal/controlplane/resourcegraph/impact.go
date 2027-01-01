@@ -71,7 +71,7 @@ func (s *Service) QueryRelationships(ctx context.Context, actor app.Actor,
 		return app.DependencyResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a resource id is required")
 	}
-	seeds, err := s.resolveImpactSeeds(ctx, actor, []domain.ResourceID{rootID}, query.Historical)
+	seeds, err := s.resolveImpactSeeds(ctx, actor, []domain.ResourceID{rootID}, query.Historical, true)
 	if err != nil {
 		return app.DependencyResult{}, err
 	}
@@ -156,7 +156,7 @@ func (s *Service) QueryRelationships(ctx context.Context, actor app.Actor,
 // through VerifyImpactComplete, not as a hidden-resource flag on this read-only result.
 func (s *Service) AnalyzeImpact(ctx context.Context, actor app.Actor,
 	request app.ImpactRequest) (app.ImpactAnalysis, error) {
-	return s.analyzeImpact(ctx, actor, request, false)
+	return s.analyzeImpact(ctx, actor, request, false, true)
 }
 
 // VerifyImpactComplete re-runs the analysis as an execution precondition.
@@ -167,7 +167,22 @@ func (s *Service) AnalyzeImpact(ctx context.Context, actor app.Actor,
 // plan fingerprint and approval checks still decide whether execution may start.
 func (s *Service) VerifyImpactComplete(ctx context.Context, actor app.Actor,
 	request app.ImpactRequest) (domain.ImpactSnapshot, error) {
-	analysis, err := s.analyzeImpact(ctx, actor, request, true)
+	analysis, err := s.analyzeImpact(ctx, actor, request, true, true)
+	if err != nil {
+		return domain.ImpactSnapshot{}, err
+	}
+	return analysis.Snapshot, nil
+}
+
+// VerifyImpactCompleteForTask re-runs the impact analysis as a server-side task precondition.
+//
+// The Task Engine has already authorized the task's creator and executor and supplies the
+// creator's current scope so the snapshot stays reproducible. This variant never writes a denial
+// audit, which makes it safe to call while the Task Engine holds the single SQLite writer
+// transaction; a refused verification is audited by the caller's own refusal path.
+func (s *Service) VerifyImpactCompleteForTask(ctx context.Context, actor app.Actor,
+	request app.ImpactRequest) (domain.ImpactSnapshot, error) {
+	analysis, err := s.analyzeImpact(ctx, actor, request, true, false)
 	if err != nil {
 		return domain.ImpactSnapshot{}, err
 	}
@@ -177,8 +192,11 @@ func (s *Service) VerifyImpactComplete(ctx context.Context, actor app.Actor,
 // analyzeImpact is the shared implementation for the read-only analysis and the execution
 // precondition.
 func (s *Service) analyzeImpact(ctx context.Context, actor app.Actor,
-	request app.ImpactRequest, verify bool) (app.ImpactAnalysis, error) {
-	if err := s.requireImpactRead(ctx, actor); err != nil {
+	request app.ImpactRequest, verify, auditDenials bool) (app.ImpactAnalysis, error) {
+	if err := requireGraphRead(actor); err != nil {
+		if auditDenials {
+			s.recordDenial(ctx, actor, "permission_not_granted")
+		}
 		return app.ImpactAnalysis{}, err
 	}
 	targets, err := normalizeImpactResourceIDs(request.Targets)
@@ -201,7 +219,7 @@ func (s *Service) analyzeImpact(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return app.ImpactAnalysis{}, err
 	}
-	seeds, err := s.resolveImpactSeeds(ctx, actor, targets, false)
+	seeds, err := s.resolveImpactSeeds(ctx, actor, targets, false, auditDenials)
 	if err != nil {
 		return app.ImpactAnalysis{}, err
 	}
@@ -210,7 +228,7 @@ func (s *Service) analyzeImpact(ctx context.Context, actor app.Actor,
 		return app.ImpactAnalysis{}, err
 	}
 	if graph.truncated {
-		return app.ImpactAnalysis{}, s.incompleteImpactError(ctx, actor, verify)
+		return app.ImpactAnalysis{}, s.incompleteImpactError(ctx, actor, verify, auditDenials)
 	}
 
 	hidden := false
@@ -221,7 +239,9 @@ func (s *Service) analyzeImpact(ctx context.Context, actor app.Actor,
 		}
 	}
 	if verify && hidden {
-		s.recordDenial(ctx, actor, "impact_scope_not_granted")
+		if auditDenials {
+			s.recordDenial(ctx, actor, "impact_scope_not_granted")
+		}
 		return app.ImpactAnalysis{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the impact scope cannot be fully authorized for execution")
 	}
@@ -232,7 +252,7 @@ func (s *Service) analyzeImpact(ctx context.Context, actor app.Actor,
 	closure, depthLimit, closureTruncated, cycle := buildImpactClosure(graph,
 		domain.ImpactDirectionDownstream, depth, visible)
 	if closureTruncated {
-		return app.ImpactAnalysis{}, s.incompleteImpactError(ctx, actor, verify)
+		return app.ImpactAnalysis{}, s.incompleteImpactError(ctx, actor, verify, auditDenials)
 	}
 	conflicts, err := s.impactConflictIndex(ctx, graph, closure)
 	if err != nil {
@@ -245,9 +265,11 @@ func (s *Service) analyzeImpact(ctx context.Context, actor app.Actor,
 // analysis. A preview gets a stable resource-limit error; an execution precondition gets a
 // redacted denial so the caller cannot use the missing part of the graph as an oracle.
 func (s *Service) incompleteImpactError(ctx context.Context, actor app.Actor,
-	verify bool) error {
+	verify, auditDenials bool) error {
 	if verify {
-		s.recordDenial(ctx, actor, "impact_scope_not_verified")
+		if auditDenials {
+			s.recordDenial(ctx, actor, "impact_scope_not_verified")
+		}
 		return app.NewAuthError(app.AuthCodePermissionDenied,
 			"the impact scope cannot be verified completely")
 	}
@@ -259,7 +281,7 @@ func (s *Service) incompleteImpactError(ctx context.Context, actor app.Actor,
 // from. A missing or out-of-scope identity is refused without telling the caller which of the two
 // it was, except for an instance-scoped caller who is authorized to see every row.
 func (s *Service) resolveImpactSeeds(ctx context.Context, actor app.Actor,
-	resourceIDs []domain.ResourceID, historical bool) ([]persistence.GraphResource, error) {
+	resourceIDs []domain.ResourceID, historical, auditDenials bool) ([]persistence.GraphResource, error) {
 	ids, err := normalizeImpactResourceIDs(resourceIDs)
 	if err != nil {
 		return nil, err
@@ -282,7 +304,9 @@ func (s *Service) resolveImpactSeeds(ctx context.Context, actor app.Actor,
 			if actor.HasInstanceScope() {
 				return nil, app.NewAuthError(app.AuthCodeNotFound, "the resource was not found")
 			}
-			s.recordDenial(ctx, actor, "scope_not_granted")
+			if auditDenials {
+				s.recordDenial(ctx, actor, "scope_not_granted")
+			}
 			return nil, app.NewAuthError(app.AuthCodePermissionDenied,
 				"the resource is not available to the caller")
 		}
@@ -296,7 +320,9 @@ func (s *Service) resolveImpactSeeds(ctx context.Context, actor app.Actor,
 			// identity: the resource is visible history, not an authorization failure.
 			return nil, app.NewAuthError(app.AuthCodeNotFound, "the resource is not in the active graph")
 		}
-		s.recordDenial(ctx, actor, "scope_not_granted")
+		if auditDenials {
+			s.recordDenial(ctx, actor, "scope_not_granted")
+		}
 		return nil, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the resource is not available to the caller")
 	}

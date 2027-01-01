@@ -787,3 +787,44 @@ func TestImpactLimitsRejectOversizedInputs(t *testing.T) {
 		t.Fatal("an undeclared relationship type was accepted")
 	}
 }
+
+// TestVerifyImpactCompleteForTaskDoesNotRecordDenials proves the Task Engine's non-auditing
+// verification variant enforces the same human-only and hidden-scope rules without writing a
+// denial while the caller may hold the SQLite writer transaction.
+func TestVerifyImpactCompleteForTaskDoesNotRecordDenials(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newGraphFixture(t)
+	recordAdminEdge(t, f, "container-a", "project-a", domain.RelationshipTypeDependsOn)
+	recordAdminEdge(t, f, "container-b", "project-a", domain.RelationshipTypeDependsOn)
+	before := len(denialEvents(t, f))
+	scoped := f.nodeActor(t, f.nodeA)
+	if _, err := f.service.VerifyImpactCompleteForTask(ctx, scoped, app.ImpactRequest{
+		Targets: []domain.ResourceID{"project-a"}, Depth: 2,
+	}); err == nil {
+		t.Fatal("a hidden impact scope was accepted for task verification")
+	} else {
+		var authErr *app.AuthError
+		if !errors.As(err, &authErr) || authErr.Code != app.AuthCodePermissionDenied {
+			t.Fatalf("hidden impact refusal = %v, want permission_denied", err)
+		}
+	}
+	agent := app.Actor{
+		Principal:   domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-task-precheck"},
+		Permissions: []domain.Permission{domain.PermissionGraphRead, domain.PermissionResourcesRead},
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+	}
+	if _, err := f.service.VerifyImpactCompleteForTask(ctx, agent, app.ImpactRequest{
+		Targets: []domain.ResourceID{"container-a"}, Depth: 1,
+	}); err == nil {
+		t.Fatal("an agent actor was accepted for task impact verification")
+	}
+	if after := len(denialEvents(t, f)); after != before {
+		t.Fatalf("task impact verification wrote %d denial audits", after-before)
+	}
+	if _, err := f.service.VerifyImpactCompleteForTask(ctx, f.instanceActor(), app.ImpactRequest{
+		Targets: []domain.ResourceID{"project-a"}, Depth: 2,
+	}); err != nil {
+		t.Fatalf("complete authorized task impact verification: %v", err)
+	}
+}

@@ -318,6 +318,7 @@ func (s *Server) routes() {
 		// like the telemetry routes, so it is not wrapped in the browser session middleware.
 		s.mux.HandleFunc("POST /api/v1/agent/tasks/claim", s.agentAudited(s.handleAgentClaimTask))
 		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/progress", s.agentAudited(s.handleAgentTaskProgress))
+		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm", s.agentAudited(s.handleAgentTaskStepConfirmation))
 		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/result", s.agentAudited(s.handleAgentTaskResult))
 	}
 	if s.cfg.MCP != nil {

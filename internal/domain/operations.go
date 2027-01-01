@@ -159,6 +159,25 @@ var controlledOperations = []ControlledOperation{
 	{Name: OperationSystemdDropinApply, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledDropinBinding()},
 }
 
+// OperationHasSingleResourceEffect reports whether one execution of the operation changes
+// exactly one resource: the step's own target, exactly once.
+//
+// Confirmation of a host write is only issued for operations whose complete modified resource set
+// can be derived from the frozen plan without guessing. Compose operations expand to every member
+// container, a daemon reload changes manager-wide state and a drop-in apply writes a file and then
+// reloads the manager; those operations have no authoritative single-resource manifest yet and
+// therefore refuse write confirmation instead of binding a partial effect set.
+func OperationHasSingleResourceEffect(name string) bool {
+	switch name {
+	case OperationDockerStart, OperationDockerStop, OperationDockerRestart,
+		OperationSystemdStart, OperationSystemdStop, OperationSystemdRestart,
+		OperationSystemdEnable, OperationSystemdDisable, OperationSystemdMask, OperationSystemdUnmask:
+		return true
+	default:
+		return false
+	}
+}
+
 // controlledResourceBinding returns the one-parameter schema shared by every lifecycle operation.
 func controlledResourceBinding() []OperationParameterSchema {
 	return []OperationParameterSchema{{

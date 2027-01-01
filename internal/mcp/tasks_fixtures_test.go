@@ -121,6 +121,12 @@ func (f *fakeTaskService) ReportTaskResult(context.Context, app.Actor, app.TaskR
 	return domain.Task{}, nil
 }
 
+// ConfirmTaskStep is outside the MCP read/control surface.
+func (f *fakeTaskService) ConfirmTaskStep(context.Context, app.Actor, app.TaskStepConfirmationRequest) (app.TaskStepConfirmation, error) {
+	f.t.Fatal("ConfirmTaskStep must not be reachable from the MCP surface")
+	return app.TaskStepConfirmation{}, nil
+}
+
 // taskInState builds a task in a declared lifecycle state.
 func taskInState(t *testing.T, status contract.TaskStatus) domain.Task {
 	t.Helper()

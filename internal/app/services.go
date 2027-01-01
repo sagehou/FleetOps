@@ -708,6 +708,8 @@ type TaskService interface {
 	ClaimTask(ctx context.Context, actor Actor, input ClaimInput) (TaskClaim, error)
 	// ReportTaskProgress persists best-effort progress so polling stays authoritative.
 	ReportTaskProgress(ctx context.Context, actor Actor, report TaskProgress) (domain.Task, error)
+	// ConfirmTaskStep issues one short-lived single-use write permit for a fixed step write.
+	ConfirmTaskStep(ctx context.Context, actor Actor, input TaskStepConfirmationRequest) (TaskStepConfirmation, error)
 	// ReportTaskResult records an idempotent result. A late or duplicate report never
 	// overwrites a terminal state, and an uncertain outcome is stored as unknown.
 	ReportTaskResult(ctx context.Context, actor Actor, report TaskResultReport) (domain.Task, error)
@@ -786,11 +788,32 @@ type TaskResultReport struct {
 	ReportedAt domain.Timestamp
 }
 
-// TaskClaim is the outcome of one Agent claim.
-//
-// An empty Task with a zero ServerTime means the long poll elapsed. Refusals counts the candidates
-// that were considered and refused, keyed by the stable claim reason, so an Agent that keeps
-// polling against work it can never run produces a diagnosable log instead of silence.
+// TaskStepConfirmationRequest binds one write permit to the frozen step and resource set.
+type TaskStepConfirmationRequest struct {
+	TaskID            domain.TaskID
+	StepID            string
+	AgentID           domain.AgentIdentityID
+	Attempt           int
+	Operation         string
+	ParametersHash    string
+	PlanFingerprint   string
+	PlanBindingDigest string
+	SubOperation      int
+	ResourceIDs       []domain.ResourceID
+}
+
+// TaskStepConfirmation is the one-time permit issued for one fixed step write.
+type TaskStepConfirmation struct {
+	ConfirmationID string
+	BindingDigest  string
+	ExpiresAt      domain.Timestamp
+	AuditID        string
+}
+
+// TaskClaim is the result of one claim attempt. An empty Task with a zero ServerTime means the
+// long poll elapsed. Refusals counts the candidates that were considered and refused, keyed by the
+// stable claim reason, so an Agent that keeps polling against work it can never run produces a
+// diagnosable log instead of silence.
 type TaskClaim struct {
 	Task        *domain.Task
 	ServerTime  domain.Timestamp

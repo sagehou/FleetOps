@@ -174,6 +174,10 @@ func (unavailableImpact) VerifyImpactComplete(context.Context, app.Actor, app.Im
 	return domain.ImpactSnapshot{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "analysis unavailable")
 }
 
+func (unavailableImpact) VerifyImpactCompleteForTask(context.Context, app.Actor, app.ImpactRequest) (domain.ImpactSnapshot, error) {
+	return domain.ImpactSnapshot{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "analysis unavailable")
+}
+
 func TestDryRunInconclusiveChecksPreserveApproval(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, func(cfg *tasks.Config) {

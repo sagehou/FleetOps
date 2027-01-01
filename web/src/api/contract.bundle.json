@@ -3633,6 +3633,89 @@
         }
       }
     },
+    "/api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm": {
+      "parameters": [
+        {
+          "name": "taskId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/TaskId"
+          }
+        },
+        {
+          "name": "stepId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
+      ],
+      "post": {
+        "operationId": "confirmTaskStep",
+        "tags": [
+          "operations"
+        ],
+        "summary": "Confirm one fixed task write before a host side effect",
+        "description": "Issues one short-lived, single-use write permission bound to the task, attempt, step,\nfixed sub-operation, operation, parameter hash, plan digests and the complete set of\nresources the write modifies. The server recomputes the effect set from the frozen plan\nand current graph. Confirmation is available only while the task is running and the lease\nis live; retries of the same key return the same unexpired permit with the same expiry,\nwhile different content for the same key conflicts. A refusal or expired permit never\nauthorizes a host call.\n",
+        "security": [
+          {
+            "agentSignature": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskStepConfirmationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Write confirmation issued or replayed.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskStepConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/agent/tasks/{taskId}/result": {
       "parameters": [
         {
@@ -12799,6 +12882,114 @@
           }
         }
       },
+      "TaskStepConfirmationRequest": {
+        "type": "object",
+        "description": "Agent request to confirm one fixed host write before invoking the privileged helper. The\nserver recomputes the complete modified resource set from the frozen plan and the current\nResource Graph. A mismatch, graph drift, missing authorization, changed grant or expired\nlease refuses the permit.\n",
+        "required": [
+          "task_id",
+          "step_id",
+          "agent_id",
+          "attempt",
+          "operation",
+          "parameters_hash",
+          "plan_fingerprint",
+          "plan_binding_digest",
+          "sub_operation",
+          "resource_ids"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "step_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+          },
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "operation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "parameters_hash": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "plan_fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:-]+$"
+          },
+          "plan_binding_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:-]+$"
+          },
+          "sub_operation": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Fixed sub-operation index declared by the frozen plan. The client cannot extend it."
+          },
+          "resource_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Complete set of resources this write modifies, as derived from the frozen plan.",
+            "items": {
+              "$ref": "#/components/schemas/ResourceId"
+            }
+          }
+        }
+      },
+      "AuditEventId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Audit event UUID. Audit events are append-only."
+      },
+      "TaskStepConfirmation": {
+        "type": "object",
+        "description": "One-time short-lived permit for one fixed host write.",
+        "required": [
+          "confirmation_id",
+          "binding_digest",
+          "expires_at",
+          "audit_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "confirmation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Stable identifier for this single-use write permit."
+          },
+          "binding_digest": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Canonical digest binding task, attempt, step, fixed sub-operation, operation,\nparameter hash, plan digests and the complete modified resource set.\n"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "audit_id": {
+            "$ref": "#/components/schemas/AuditEventId"
+          }
+        }
+      },
       "TaskResultReport": {
         "type": "object",
         "description": "Agent result report. Reports are idempotent per (task, attempt); a stale attempt\nnever overwrites a newer terminal state.\n",
@@ -14531,11 +14722,6 @@
           "unknown"
         ],
         "x-fleetops-extensible": true
-      },
-      "AuditEventId": {
-        "type": "string",
-        "format": "uuid",
-        "description": "Audit event UUID. Audit events are append-only."
       },
       "AuditActor": {
         "type": "object",

@@ -3219,6 +3219,48 @@ export interface TaskStep {
 }
 
 /**
+ * One-time short-lived permit for one fixed host write.
+ */
+export interface TaskStepConfirmation {
+  /**
+   * Stable identifier for this single-use write permit.
+   */
+  confirmation_id: string;
+  /**
+   * Canonical digest binding task, attempt, step, fixed sub-operation, operation,
+   * parameter hash, plan digests and the complete modified resource set.
+   */
+  binding_digest: string;
+  expires_at: Timestamp;
+  audit_id: AuditEventId;
+}
+
+/**
+ * Agent request to confirm one fixed host write before invoking the privileged helper. The
+ * server recomputes the complete modified resource set from the frozen plan and the current
+ * Resource Graph. A mismatch, graph drift, missing authorization, changed grant or expired
+ * lease refuses the permit.
+ */
+export interface TaskStepConfirmationRequest {
+  task_id: TaskId;
+  step_id: string;
+  agent_id: AgentIdentityId;
+  attempt: number;
+  operation: string;
+  parameters_hash: string;
+  plan_fingerprint: string;
+  plan_binding_digest: string;
+  /**
+   * Fixed sub-operation index declared by the frozen plan. The client cannot extend it.
+   */
+  sub_operation: number;
+  /**
+   * Complete set of resources this write modifies, as derived from the frozen plan.
+   */
+  resource_ids: ResourceId[];
+}
+
+/**
  * How a step failure propagates. The default stops the failed step and its dependents;
  * safe independent steps may continue. There is no implicit rollback.
  */
@@ -3754,6 +3796,7 @@ export type ApiOperationId =
   | "completeFirstMfaEnrollment"
   | "completeMfaChallenge"
   | "completeOidcAuthorization"
+  | "confirmTaskStep"
   | "confirmTotpEnrollment"
   | "createAgentCredential"
   | "createCollectionPolicy"
@@ -3880,6 +3923,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "completeFirstMfaEnrollment", method: "POST", path: "/api/v1/auth/mfa/enroll/complete", tag: "auth", deprecated: false },
   { operationId: "completeMfaChallenge", method: "POST", path: "/api/v1/auth/mfa/verify", tag: "auth", deprecated: false },
   { operationId: "completeOidcAuthorization", method: "GET", path: "/api/v1/auth/oidc/callback", tag: "auth", deprecated: false },
+  { operationId: "confirmTaskStep", method: "POST", path: "/api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm", tag: "operations", deprecated: false },
   { operationId: "confirmTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/confirm", tag: "auth", deprecated: false },
   { operationId: "createAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/credentials", tag: "agents", deprecated: false },
   { operationId: "createCollectionPolicy", method: "POST", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
