@@ -1,6 +1,7 @@
 package tasks_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,6 +186,40 @@ func TestWriteConfirmationRefusesUnprovableEffectSet(t *testing.T) {
 
 func TestWriteConfirmationRefusesExpiredLeaseRevokedAndCancelling(t *testing.T) {
 	t.Parallel()
+	t.Run("claimed task must be running", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		h := newHarness(t)
+		targets := fmt.Sprintf(`[{"scope_type":"node","scope_id":%q},{"scope_type":"resource","scope_id":%q}]`,
+			testNodeID, testSystemdResource)
+		steps := `[{"step_id":"restart","operation":"systemd.unit.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+		h.insertPlanWithOperation(t, testPlanID, "approved", domain.OperationSystemdRestart, targets, steps)
+		task := h.submit(t, testPlanID)
+		claim, err := h.engine.ClaimTask(ctx, resolvedAgentActor(t, h), systemdClaim())
+		if err != nil || claim.Task == nil {
+			t.Fatalf("claim task: %v", err)
+		}
+		request := app.TaskStepConfirmationRequest{
+			TaskID: task.ID, StepID: "restart", AgentID: testAgentID, Attempt: claim.Attempt,
+			Operation: domain.OperationSystemdRestart, ParametersHash: "sha256:params",
+			PlanFingerprint: claim.Task.PlanFingerprint, PlanBindingDigest: claim.Task.PlanBindingDigest,
+			SubOperation: 0, ResourceIDs: []domain.ResourceID{testSystemdResource},
+		}
+		_, err = h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
+		requireTaskAuthCode(t, err, app.AuthCodeStateTransitionRejected)
+		requireNoConfirmationRow(t, h, request)
+	})
+	t.Run("attempt mismatch", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		h := newHarness(t)
+		request := seedConfirmableRunningTask(t, h, testPlanID,
+			domain.OperationSystemdRestart, "restart", domain.OperationSystemdRestart, testSystemdResource)
+		request.Attempt = 2
+		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
+		requireTaskAuthCode(t, err, app.AuthCodeStateTransitionRejected)
+		requireNoConfirmationRow(t, h, request)
+	})
 	t.Run("expired confirmation", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -329,4 +364,305 @@ func TestWriteConfirmationPersistsCanonicalResourceSet(t *testing.T) {
 	if err != nil || string(encoded) != `["`+testSystemdResource+`"]` || row.IssuedAt.IsZero() || !row.ExpiresAt.After(row.IssuedAt) {
 		t.Fatalf("stored confirmation = %+v (resources=%s, err=%v)", row, encoded, err)
 	}
+}
+
+const testSecondSystemdResource = "task-fixture-systemd-second-unit"
+
+func seedSecondSystemdResource(t *testing.T, h *harness) {
+	t.Helper()
+	observed := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := h.store.Database().Writer().ExecContext(t.Context(), `INSERT INTO resources
+		(id, kind, node_id, display_name, visibility, provenance_source,
+		 provenance_observed_at, updated_at)
+		VALUES (?, 'systemd_unit', ?, 'second.service', 'active', 'agent_discovery', ?, ?)`,
+		testSecondSystemdResource, testNodeID, observed, observed); err != nil {
+		t.Fatalf("seed second systemd resource: %v", err)
+	}
+}
+
+func TestWriteConfirmationMapsMultiStepTargetsInPlanOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	seedSecondSystemdResource(t, h)
+	targets := fmt.Sprintf(`[{"scope_type":"node","scope_id":%q},{"scope_type":"resource","scope_id":%q},{"scope_type":"resource","scope_id":%q}]`,
+		testNodeID, testSystemdResource, testSecondSystemdResource)
+	steps := `[{"step_id":"z-first","operation":"systemd.unit.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:first","parameters":["resource_id"]},` +
+		`{"step_id":"a-second","operation":"systemd.unit.restart","depends_on":["z-first"],"failure_policy":"stop_dependents","parameters_hash":"sha256:second","parameters":["resource_id"]}]`
+	h.insertPlanWithOperation(t, testPlanID, "approved", domain.OperationSystemdRestart, targets, steps)
+	task := h.submit(t, testPlanID)
+	actor := resolvedAgentActor(t, h)
+	claim, err := h.engine.ClaimTask(ctx, actor, systemdClaim())
+	if err != nil || claim.Task == nil || claim.Task.ID != task.ID {
+		t.Fatalf("claim multi-step task: %v (claim=%+v)", err, claim)
+	}
+	if _, err := h.engine.ReportTaskProgress(ctx, actor, app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: claim.Attempt, Progress: 10,
+	}); err != nil {
+		t.Fatalf("start multi-step task: %v", err)
+	}
+	base := app.TaskStepConfirmationRequest{
+		TaskID: task.ID, StepID: "a-second", AgentID: testAgentID, Attempt: claim.Attempt,
+		Operation: domain.OperationSystemdRestart, ParametersHash: "sha256:second",
+		PlanFingerprint: claim.Task.PlanFingerprint, PlanBindingDigest: claim.Task.PlanBindingDigest,
+		SubOperation: 0, ResourceIDs: []domain.ResourceID{testSecondSystemdResource},
+	}
+	// a-second is declared second, so its authoritative target is the second resource even
+	// though storage returns task steps ordered by identifier.
+	wrong := base
+	wrong.ResourceIDs = []domain.ResourceID{testSystemdResource}
+	if _, err := h.engine.ConfirmTaskStep(ctx, actor, wrong); true {
+		requireTaskAuthCode(t, err, app.AuthCodePermissionDenied)
+	}
+	confirmation, err := h.engine.ConfirmTaskStep(ctx, actor, base)
+	if err != nil {
+		t.Fatalf("confirm second declared step: %v", err)
+	}
+	row, err := h.store.Tasks().GetTaskStepConfirmation(ctx, base.TaskID, base.Attempt, base.StepID, 0)
+	if err != nil || len(row.ResourceIDs) != 1 || row.ResourceIDs[0] != testSecondSystemdResource ||
+		row.BindingDigest != confirmation.BindingDigest {
+		t.Fatalf("stored multi-step confirmation = %+v, err=%v", row, err)
+	}
+}
+
+type confirmImpactStub struct {
+	snapshot domain.ImpactSnapshot
+	err      error
+	calls    int
+}
+
+func (s *confirmImpactStub) AnalyzeImpact(context.Context, app.Actor, app.ImpactRequest) (app.ImpactAnalysis, error) {
+	return app.ImpactAnalysis{Snapshot: s.snapshot}, s.err
+}
+
+func (s *confirmImpactStub) VerifyImpactComplete(context.Context, app.Actor, app.ImpactRequest) (domain.ImpactSnapshot, error) {
+	s.calls++
+	if s.err != nil {
+		return domain.ImpactSnapshot{}, s.err
+	}
+	return s.snapshot, nil
+}
+
+type confirmPlanTargetJSON struct {
+	Type domain.ScopeType `json:"scope_type"`
+	ID   string           `json:"scope_id"`
+}
+
+type confirmPlanStepJSON struct {
+	StepID         string                       `json:"step_id"`
+	Operation      string                       `json:"operation"`
+	DependsOn      []string                     `json:"depends_on"`
+	FailurePolicy  domain.TaskStepFailurePolicy `json:"failure_policy"`
+	ParametersHash string                       `json:"parameters_hash"`
+	Reversible     bool                         `json:"reversible"`
+	Parameters     []string                     `json:"parameters"`
+}
+
+type confirmPlanImpactJSON struct {
+	CapturedAt         string `json:"captured_at,omitempty"`
+	DirectlyChanged    []any  `json:"directly_changed"`
+	IndirectlyAffected []any  `json:"indirectly_affected"`
+	DepthLimitReached  bool   `json:"depth_limit_reached"`
+	Blocked            []any  `json:"blocked_relationships"`
+}
+
+func insertConfirmationImpactPlan(t *testing.T, h *harness, planID string,
+	impact domain.ImpactSnapshot, provenance domain.PlanImpactProvenance) {
+	t.Helper()
+	targets := []domain.ResourceScope{
+		{Type: contract.ScopeTypeNode, ID: testNodeID},
+		{Type: contract.ScopeTypeResource, ID: testSystemdResource},
+	}
+	steps := []domain.PlanStep{{
+		StepID: "restart", Operation: domain.OperationSystemdRestart,
+		DependsOn: []string{}, FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
+		ParametersHash: "sha256:params", ParameterNames: []string{domain.OperationParameterResourceID},
+	}}
+	plan := &domain.Plan{TaskType: domain.OperationSystemdRestart, Risk: contract.RiskLevelHigh,
+		Targets: targets, Steps: steps, Impact: impact}
+	plan.TargetKey = domain.PlanTargetsDigest(targets)
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatalf("fingerprint impact plan: %v", err)
+	}
+	rawTargets := make([]confirmPlanTargetJSON, 0, len(targets))
+	for _, target := range targets {
+		rawTargets = append(rawTargets, confirmPlanTargetJSON{Type: target.Type, ID: target.ID})
+	}
+	rawSteps := make([]confirmPlanStepJSON, 0, len(steps))
+	for _, step := range steps {
+		rawSteps = append(rawSteps, confirmPlanStepJSON{
+			StepID: step.StepID, Operation: step.Operation, DependsOn: step.DependsOn,
+			FailurePolicy: step.FailurePolicy, ParametersHash: step.ParametersHash,
+			Reversible: step.Reversible, Parameters: step.ParameterNames,
+		})
+	}
+	impactDoc := confirmPlanImpactJSON{
+		DirectlyChanged: []any{}, IndirectlyAffected: []any{}, Blocked: []any{},
+		DepthLimitReached: impact.DepthLimitReached,
+	}
+	if !impact.CapturedAt.IsZero() {
+		impactDoc.CapturedAt = testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	}
+	for _, item := range impact.DirectlyChanged {
+		impactDoc.DirectlyChanged = append(impactDoc.DirectlyChanged, map[string]any{
+			"resource_id": string(item.ResourceID), "kind": string(item.Kind),
+			"confidence": string(item.Confidence), "path": item.Path,
+		})
+	}
+	for _, item := range impact.IndirectlyAffected {
+		impactDoc.IndirectlyAffected = append(impactDoc.IndirectlyAffected, map[string]any{
+			"resource_id": string(item.ResourceID), "kind": string(item.Kind),
+			"confidence": string(item.Confidence), "path": item.Path,
+		})
+	}
+	provenanceDoc := map[string]any{
+		"source": string(provenance.Source), "depth": provenance.Depth,
+		"types": provenance.Types, "graph_version": provenance.GraphVersion,
+	}
+	if len(provenance.Seeds) > 0 {
+		provenanceDoc["seeds"] = []string(provenance.Seeds)
+	}
+	marshal := func(value any) string {
+		encoded, marshalErr := json.Marshal(value)
+		if marshalErr != nil {
+			t.Fatalf("marshal fixture: %v", marshalErr)
+		}
+		return string(encoded)
+	}
+	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := h.store.Database().Writer().ExecContext(t.Context(), `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, ?, 'high', 'approved', ?, ?, ?, ?, 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		planID, domain.OperationSystemdRestart, fingerprint, marshal(rawTargets), marshal(rawSteps),
+		marshal(impactDoc), testUserID, instant, expires, plan.TargetKey, marshal(provenanceDoc)); err != nil {
+		t.Fatalf("insert impact plan: %v", err)
+	}
+}
+
+func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
+	t.Parallel()
+	emptyImpact := domain.ImpactSnapshot{}
+	emptyDigest := domain.ImpactSnapshotDigest(emptyImpact)
+	run := func(t *testing.T, h *harness) app.TaskStepConfirmationRequest {
+		t.Helper()
+		planID := testPlanID
+		task := h.submit(t, planID)
+		actor := resolvedAgentActor(t, h)
+		claim, err := h.engine.ClaimTask(t.Context(), actor, systemdClaim())
+		if err != nil || claim.Task == nil || claim.Task.ID != task.ID {
+			t.Fatalf("claim impact task: %v", err)
+		}
+		if _, err := h.engine.ReportTaskProgress(t.Context(), actor, app.TaskProgress{
+			TaskID: task.ID, AgentID: testAgentID, Attempt: claim.Attempt, Progress: 10,
+		}); err != nil {
+			t.Fatalf("start impact task: %v", err)
+		}
+		return app.TaskStepConfirmationRequest{
+			TaskID: task.ID, StepID: "restart", AgentID: testAgentID, Attempt: claim.Attempt,
+			Operation: domain.OperationSystemdRestart, ParametersHash: "sha256:params",
+			PlanFingerprint: claim.Task.PlanFingerprint, PlanBindingDigest: claim.Task.PlanBindingDigest,
+			SubOperation: 0, ResourceIDs: []domain.ResourceID{testSystemdResource},
+		}
+	}
+
+	t.Run("indirect frozen impact", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		h := newHarness(t)
+		seedSecondSystemdResource(t, h)
+		setAgentHostWritePermissions(t, h, domain.PermissionSystemdUnitWrite,
+			domain.PermissionResourcesRead, domain.PermissionGraphRead)
+		impact := domain.ImpactSnapshot{
+			IndirectlyAffected: []domain.ImpactedResource{{
+				ResourceID: testSecondSystemdResource, Kind: contract.ResourceKindSystemdUnit,
+				Confidence: contract.ImpactConfidenceActive,
+				Path:       []domain.ResourceID{testSystemdResource, testSecondSystemdResource},
+			}},
+		}
+		insertConfirmationImpactPlan(t, h, testPlanID, impact, domain.PlanImpactProvenance{
+			Source: domain.PlanImpactSourceEmpty, GraphVersion: domain.ImpactSnapshotDigest(impact),
+		})
+		request := run(t, h)
+		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
+		requireTaskAuthCode(t, err, app.AuthCodePreconditionFailed)
+		requireNoConfirmationRow(t, h, request)
+	})
+
+	t.Run("direct change outside targets", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		h := newHarness(t)
+		seedSecondSystemdResource(t, h)
+		impact := domain.ImpactSnapshot{
+			DirectlyChanged: []domain.ImpactedResource{{
+				ResourceID: testSecondSystemdResource, Kind: contract.ResourceKindSystemdUnit,
+				Confidence: contract.ImpactConfidenceActive, Path: []domain.ResourceID{testSecondSystemdResource},
+			}},
+		}
+		insertConfirmationImpactPlan(t, h, testPlanID, impact, domain.PlanImpactProvenance{
+			Source: domain.PlanImpactSourceEmpty, GraphVersion: domain.ImpactSnapshotDigest(impact),
+		})
+		request := run(t, h)
+		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
+		requireTaskAuthCode(t, err, app.AuthCodePreconditionFailed)
+	})
+
+	t.Run("caller provenance cannot be verified", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		h := newHarness(t)
+		insertConfirmationImpactPlan(t, h, testPlanID, emptyImpact, domain.PlanImpactProvenance{
+			Source: domain.PlanImpactSourceCaller, GraphVersion: emptyDigest,
+		})
+		request := run(t, h)
+		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
+		requireTaskAuthCode(t, err, app.AuthCodePreconditionFailed)
+	})
+
+	t.Run("graph snapshot drift", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		stub := &confirmImpactStub{snapshot: emptyImpact}
+		h := newHarnessWith(t, func(cfg *tasks.Config) { cfg.Impact = stub })
+		insertConfirmationImpactPlan(t, h, testPlanID, emptyImpact, domain.PlanImpactProvenance{
+			Source: domain.PlanImpactSourceGraph, Seeds: []domain.ResourceID{testSystemdResource},
+			Depth: 1, GraphVersion: emptyDigest,
+		})
+		request := run(t, h)
+		if stub.calls == 0 {
+			t.Fatal("submission did not verify the graph impact")
+		}
+		callsBefore := stub.calls
+		stub.snapshot = domain.ImpactSnapshot{
+			IndirectlyAffected: []domain.ImpactedResource{{
+				ResourceID: testSystemdResource, Kind: contract.ResourceKindSystemdUnit,
+				Confidence: contract.ImpactConfidenceActive, Path: []domain.ResourceID{testSystemdResource},
+			}},
+		}
+		_, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request)
+		requireTaskAuthCode(t, err, app.AuthCodePreconditionFailed)
+		if stub.calls <= callsBefore {
+			t.Fatal("confirmation did not re-verify the graph impact")
+		}
+		requireNoConfirmationRow(t, h, request)
+	})
+
+	t.Run("graph source verifies matching snapshot", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		stub := &confirmImpactStub{snapshot: emptyImpact}
+		h := newHarnessWith(t, func(cfg *tasks.Config) { cfg.Impact = stub })
+		insertConfirmationImpactPlan(t, h, testPlanID, emptyImpact, domain.PlanImpactProvenance{
+			Source: domain.PlanImpactSourceGraph, Seeds: []domain.ResourceID{testSystemdResource},
+			Depth: 1, GraphVersion: emptyDigest,
+		})
+		request := run(t, h)
+		if _, err := h.engine.ConfirmTaskStep(ctx, resolvedAgentActor(t, h), request); err != nil {
+			t.Fatalf("confirm with matching graph impact: %v", err)
+		}
+	})
 }

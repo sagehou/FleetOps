@@ -46,6 +46,11 @@ func (s *Service) ConfirmTaskStep(ctx context.Context, actor app.Actor, input ap
 	if err != nil {
 		return app.TaskStepConfirmation{}, err
 	}
+	// Graph impact is a read-side precondition. Verify it before opening the writer so a
+	// denial audit from the graph service cannot contend for the single SQLite writer.
+	if err := s.precheckConfirmationImpact(ctx, actor, input); err != nil {
+		return app.TaskStepConfirmation{}, mapStoreError(err)
+	}
 	var result app.TaskStepConfirmation
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		now := s.Now()
@@ -100,53 +105,70 @@ func (s *Service) ConfirmTaskStep(ctx context.Context, actor app.Actor, input ap
 				"the request does not match the approved plan binding")
 		}
 
+		if err := validateConfirmationImpact(plan); err != nil {
+			return err
+		}
 		stepIndex := -1
-		for index := range task.Steps {
-			if task.Steps[index].StepID == input.StepID {
+		var planStep domain.PlanStep
+		for index := range plan.Steps {
+			if plan.Steps[index].StepID == input.StepID {
 				stepIndex = index
+				planStep = plan.Steps[index]
 				break
 			}
 		}
 		if stepIndex < 0 {
 			return app.NewAuthError(app.AuthCodeNotFound, "the task has no such step")
 		}
-		taskStep := task.Steps[stepIndex]
-		if taskStep.Operation != task.Type || input.Operation != taskStep.Operation {
+		if planStep.Operation != task.Type || input.Operation != planStep.Operation {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the operation does not match the approved step")
 		}
-		if taskStep.ParametersHash == "" || input.ParametersHash != taskStep.ParametersHash {
+		if planStep.ParametersHash == "" || input.ParametersHash != planStep.ParametersHash {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the parameter hash does not match the approved step")
 		}
-		planStepFound := false
-		for _, step := range plan.Steps {
-			if step.StepID != taskStep.StepID {
-				continue
-			}
-			if step.Operation != taskStep.Operation || step.ParametersHash != taskStep.ParametersHash {
-				return app.NewAuthError(app.AuthCodePermissionDenied,
-					"the approved plan step does not match the task step")
-			}
-			planStepFound = true
-			break
+		if len(task.Steps) != len(plan.Steps) {
+			return app.NewAuthError(app.AuthCodePreconditionFailed,
+				"the task steps do not match the approved plan")
 		}
-		if !planStepFound {
-			return app.NewAuthError(app.AuthCodePreconditionFailed, "the approved plan has no matching step")
+		for _, taskStep := range task.Steps {
+			matched := false
+			for _, approved := range plan.Steps {
+				if approved.StepID != taskStep.StepID {
+					continue
+				}
+				if approved.Operation != taskStep.Operation || approved.ParametersHash != taskStep.ParametersHash {
+					return app.NewAuthError(app.AuthCodePreconditionFailed,
+						"the task step does not match the approved plan step")
+				}
+				matched = true
+				break
+			}
+			if !matched {
+				return app.NewAuthError(app.AuthCodePreconditionFailed,
+					"the task carries a step that is not in the approved plan")
+			}
 		}
-		operation, known := domain.ControlledOperationFor(taskStep.Operation)
-		if !known || !domain.OperationHasSingleResourceEffect(taskStep.Operation) {
+		if !slices.Equal(task.Targets, plan.Targets) {
+			return app.NewAuthError(app.AuthCodePreconditionFailed,
+				"the task targets do not match the approved plan targets")
+		}
+		operation, known := domain.ControlledOperationFor(planStep.Operation)
+		if !known || !domain.OperationHasSingleResourceEffect(planStep.Operation) {
 			return app.NewAuthError(app.AuthCodePreconditionFailed,
 				"the operation effect set cannot be derived from the frozen plan")
 		}
 		if input.SubOperation != 0 {
 			return validationError("sub_operation", "the fixed operation declares only sub-operation 0")
 		}
-		nodeID, resources, err := taskTargetResources(task)
+		// Map the step to its resource target in the frozen plan's declaration order. Task
+		// steps read back from storage are ordered by identifier and do not encode that pair.
+		nodeID, resources, err := planConfirmationTargets(plan)
 		if err != nil {
 			return app.NewAuthError(app.AuthCodePreconditionFailed, err.Error())
 		}
-		if len(resources) != len(task.Steps) || stepIndex >= len(resources) {
+		if len(resources) != len(plan.Steps) || stepIndex >= len(resources) {
 			return app.NewAuthError(app.AuthCodePreconditionFailed,
-				"the approved targets do not match the ordered steps")
+				"the approved targets do not match the declared step order")
 		}
 		expected := []domain.ResourceID{resources[stepIndex]}
 		if !slices.Equal(requestedResources, expected) {
@@ -237,6 +259,7 @@ func (s *Service) ConfirmTaskStep(ctx context.Context, actor app.Actor, input ap
 		}
 		auditID, err := s.appendAuditEvent(ctx, repos, actor,
 			domain.AuditActionTaskWriteConfirmed, contract.AuditOutcomeSuccess, task, nil, map[string]any{
+				"attempt":         input.Attempt,
 				"step_id":         input.StepID,
 				"sub_operation":   input.SubOperation,
 				"operation":       input.Operation,
@@ -320,15 +343,16 @@ func validateConfirmationRequest(input app.TaskStepConfirmationRequest) ([]domai
 	return resources, nil
 }
 
-// taskTargetResources extracts the single node target and ordered resource targets of a task.
-func taskTargetResources(task domain.Task) (domain.NodeID, []domain.ResourceID, error) {
+// planConfirmationTargets extracts the single node target and the ordered resource targets
+// declared by the frozen plan.
+func planConfirmationTargets(plan domain.Plan) (domain.NodeID, []domain.ResourceID, error) {
 	var nodeID domain.NodeID
-	resources := make([]domain.ResourceID, 0, len(task.Targets))
-	for _, target := range task.Targets {
+	resources := make([]domain.ResourceID, 0, len(plan.Targets))
+	for _, target := range plan.Targets {
 		switch target.Type {
 		case contract.ScopeTypeNode:
 			if nodeID != "" && nodeID != target.ID {
-				return "", nil, errors.New("the task names more than one node")
+				return "", nil, errors.New("the plan names more than one node")
 			}
 			nodeID = target.ID
 		case contract.ScopeTypeResource:
@@ -338,9 +362,115 @@ func taskTargetResources(task domain.Task) (domain.NodeID, []domain.ResourceID, 
 		}
 	}
 	if nodeID == "" || len(resources) == 0 {
-		return "", nil, errors.New("the task has no node and resource targets")
+		return "", nil, errors.New("the plan has no node and resource targets")
 	}
 	return nodeID, resources, nil
+}
+
+// validateConfirmationImpact proves the frozen impact snapshot has an integrity digest and
+// cannot imply an unverified modification outside the approved resource targets.
+func validateConfirmationImpact(plan domain.Plan) error {
+	expected := domain.ImpactSnapshotDigest(plan.Impact)
+	if expected != plan.ImpactProvenance.GraphVersion {
+		return app.NewAuthError(app.AuthCodePreconditionFailed,
+			"the frozen impact snapshot does not match its recorded graph version")
+	}
+	if plan.Impact.DepthLimitReached || len(plan.Impact.IndirectlyAffected) != 0 ||
+		len(plan.Impact.BlockedRelationships) != 0 {
+		return app.NewAuthError(app.AuthCodePreconditionFailed,
+			"the frozen impact snapshot can imply indirect modifications and cannot be confirmed")
+	}
+	targets := make(map[domain.ResourceID]struct{}, len(plan.Targets))
+	for _, target := range plan.Targets {
+		if target.Type == contract.ScopeTypeResource {
+			targets[domain.ResourceID(target.ID)] = struct{}{}
+		}
+	}
+	for _, changed := range plan.Impact.DirectlyChanged {
+		if _, ok := targets[changed.ResourceID]; !ok {
+			return app.NewAuthError(app.AuthCodePreconditionFailed,
+				"the frozen impact snapshot names a direct change outside the approved targets")
+		}
+		for _, id := range changed.Path {
+			if _, ok := targets[id]; !ok {
+				return app.NewAuthError(app.AuthCodePreconditionFailed,
+					"the frozen impact snapshot names an indirect path that cannot be confirmed")
+			}
+		}
+	}
+	return nil
+}
+
+// verifyConfirmationGraphImpact re-runs the recorded graph analysis so a stale or drifted
+// graph snapshot rejects confirmation before a host write.
+func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, actor app.Actor, plan domain.Plan) error {
+	switch plan.ImpactProvenance.Source {
+	case domain.PlanImpactSourceEmpty:
+		return nil
+	case domain.PlanImpactSourceGraph:
+		if s.impact == nil {
+			return app.NewAuthError(app.AuthCodePreconditionFailed,
+				"the impact analysis is unavailable; graph drift cannot be verified")
+		}
+		fresh, err := s.impact.VerifyImpactComplete(ctx, actor, app.ImpactRequest{
+			Targets: plan.ImpactProvenance.Seeds,
+			Depth:   plan.ImpactProvenance.Depth,
+			Types:   plan.ImpactProvenance.Types,
+		})
+		if err != nil {
+			return err
+		}
+		if domain.ImpactSnapshotDigest(fresh) != domain.ImpactSnapshotDigest(plan.Impact) {
+			return app.NewAuthError(app.AuthCodePreconditionFailed,
+				"the frozen impact snapshot drifted from the current Resource Graph")
+		}
+		return nil
+	default:
+		return app.NewAuthError(app.AuthCodePreconditionFailed,
+			"the impact provenance cannot be verified for write confirmation")
+	}
+}
+
+// precheckConfirmationImpact performs the read-only impact verification before the write
+// transaction opens, so the single SQLite writer is not held while the graph service reads.
+func (s *Service) precheckConfirmationImpact(ctx context.Context, actor app.Actor, input app.TaskStepConfirmationRequest) error {
+	return s.readTx.ReadTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		task, err := repos.Tasks().GetTask(ctx, input.TaskID)
+		if err != nil {
+			return err
+		}
+		if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != actor.Principal.ID {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the task is not leased to this Agent")
+		}
+		if task.PlanID == nil || strings.TrimSpace(string(*task.PlanID)) == "" {
+			return app.NewAuthError(app.AuthCodePreconditionFailed, "the task has no approved plan")
+		}
+		stored, err := repos.Tasks().GetStoredPlan(ctx, *task.PlanID)
+		if err != nil {
+			return err
+		}
+		plan, err := planFromStorage(stored)
+		if err != nil {
+			return err
+		}
+		if plan.Fingerprint != task.PlanFingerprint || plan.TaskType != task.Type ||
+			input.PlanFingerprint != task.PlanFingerprint {
+			return app.NewAuthError(app.AuthCodePlanFingerprintMismatch,
+				"the task does not match its approved plan fingerprint")
+		}
+		binding, err := domain.PlanBindingDigest(&plan)
+		if err != nil {
+			return fmt.Errorf("derive the plan binding: %w", err)
+		}
+		if input.PlanBindingDigest != binding {
+			return app.NewAuthError(app.AuthCodePlanFingerprintMismatch,
+				"the request does not match the approved plan binding")
+		}
+		if err := validateConfirmationImpact(plan); err != nil {
+			return err
+		}
+		return s.verifyConfirmationGraphImpact(ctx, actor, plan)
+	})
 }
 
 type writeConfirmationBinding struct {

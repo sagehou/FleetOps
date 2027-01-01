@@ -2,8 +2,10 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +121,14 @@ func TestConfirmTaskStepRouteIssuesSingleUsePermit(t *testing.T) {
 	path := "/api/v1/agent/tasks/" + string(taskID) + "/steps/restart/confirm"
 	body := confirmationBody(t, task, "restart", routeAgentID)
 
+	unknownField := postAgent(t, server, path, strings.Replace(body, "{", `{"extra":true,`, 1))
+	if unknownField.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown field status=%d body=%s", unknownField.Code, unknownField.Body.String())
+	}
+	if _, err := store.Tasks().GetTaskStepConfirmation(t.Context(), taskID, 1, "restart", 0); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("invalid request persisted a confirmation: %v", err)
+	}
+
 	response := postAgent(t, server, path, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("confirm status=%d body=%s", response.Code, response.Body.String())
@@ -165,5 +175,16 @@ func TestConfirmTaskStepRouteIssuesSingleUsePermit(t *testing.T) {
 	otherAgent := postAgent(t, server, path, confirmationBody(t, task, "restart", "55555555-6666-4777-8888-999999999999"))
 	if otherAgent.Code != http.StatusForbidden {
 		t.Fatalf("foreign agent status=%d body=%s", otherAgent.Code, otherAgent.Body.String())
+	}
+	denialAction := domain.AuditActionAuthorizationDenied
+	denials, err := store.Audit().ListAuditEvents(t.Context(),
+		persistence.AuditEventFilter{Action: &denialAction}, persistence.Page{Limit: 100})
+	if err != nil {
+		t.Fatalf("list denial audit events: %v", err)
+	}
+	if len(denials.Items) != 1 || denials.Items[0].Actor.AgentID == nil ||
+		string(*denials.Items[0].Actor.AgentID) != routeAgentID ||
+		denials.Items[0].Detail["reason"] != "agent_403" {
+		t.Fatalf("confirmation denial audit = %+v, want one agent_403 event", denials.Items)
 	}
 }

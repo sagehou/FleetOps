@@ -800,6 +800,14 @@ confirmable today (`docker.container.*` and `systemd.unit.start/stop/restart/ena
 Compose service expansion, `systemd.daemon.reload`, drop-in apply and package upgrade batches have
 no authoritative effect manifest yet and are refused.
 
+The step is mapped to its resource target in the frozen plan's declaration order, never by the
+storage order of task steps, and the task targets and step set must equal the approved plan's.
+Before the writer opens, the frozen impact snapshot is checked for integrity and shape: any
+`IndirectlyAffected`, `BlockedRelationships`, depth limit, direct change outside the approved
+targets or path outside the targets refuses confirmation. Graph-sourced snapshots are re-verified
+against the current Resource Graph and a drifted digest refuses; caller-supplied or unknown
+provenance is refused. Exclusive empty provenance remains valid for hosts with no graph analysis.
+
 Inside one write transaction the server checks that the task is running, the current attempt holds
 a live lease, the caller is still that lease holder with fresh grants, both submitter and executor
 still hold the operation permission, capability and scope, the frozen plan and step match the task,
@@ -810,8 +818,9 @@ content returns the original permit and its fixed expiry without a second audit 
 different content for the same `(task, attempt, step, sub_operation)` conflicts. An expired permit
 is never reissued for that key. Expiry is the earliest of 30 seconds, the task and attempt leases,
 the attempt ceiling and the task deadline. The response carries only the confirmation id, binding
-digest, expiry and audit id; the audit detail carries identifiers and digests, never command output
-or configuration content.
+digest, expiry and audit id; the `task.write_confirmed` audit detail carries the task, attempt,
+step, fixed sub-operation, operation, confirmation id, binding digest, expiry and resource list,
+never command output or configuration content.
 
 This slice owns the server contract, migration `0043_task_step_confirmations`, immutable permit
 store, service and route plus their unit and HTTP tests. The Agent does not yet require a permit
