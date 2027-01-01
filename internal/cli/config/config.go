@@ -43,7 +43,7 @@ const (
 	EnvConfig      = "FLEETOPS_CONFIG"
 	EnvCredentials = "FLEETOPS_CREDENTIALS"
 	EnvServer      = "FLEETOPS_SERVER"
-	EnvToken       = "FLEETOPS_TOKEN"
+	EnvSession     = "FLEETOPS_SESSION"
 	EnvOutput      = "FLEETOPS_OUTPUT"
 	EnvLanguage    = "FLEETOPS_LANGUAGE"
 )
@@ -185,7 +185,7 @@ func Resolve(settings Settings, overrides Overrides, env []string) Resolved {
 		Output:      firstNonEmpty(overrides.Output, LookupEnv(env, EnvOutput), settings.Output, "human"),
 		Language:    firstNonEmpty(overrides.Language, LookupEnv(env, EnvLanguage), settings.Language),
 		TimeoutSecs: settings.Timeout,
-		Token:       LookupEnv(env, EnvToken),
+		Token:       LookupEnv(env, EnvSession),
 	}
 	if resolved.TimeoutSecs <= 0 {
 		resolved.TimeoutSecs = 30

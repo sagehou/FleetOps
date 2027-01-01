@@ -42,13 +42,14 @@ var (
 
 // Method names how a credential is presented to the API.
 //
-// Only mechanisms the Issue #3 contract already declares may appear here: an opaque bearer
-// token under `bearerAuth`. Issue #8 owns how such a token is obtained and rotated, so the
-// set stays open and the value itself is never inspected.
+// ADR-0012 (#142/#317) confines human REST to the browser session cookie. The CLI imports that
+// existing session cookie (and its CSRF token for mutations) through `fleetopsctl login`; it
+// never presents a Bearer credential, and Agent/MCP credentials are not accepted here.
 type Method string
 
-// MethodBearer is an opaque bearer token presented as `Authorization: Bearer <token>`.
-const MethodBearer Method = "opaque_bearer"
+// MethodSession is a browser session cookie presented as `Cookie: fleetops_session=<value>`
+// with the matching `X-CSRF-Token` header for mutations.
+const MethodSession Method = "browser_session"
 
 // Secret is a credential value that never renders itself.
 //
@@ -95,10 +96,13 @@ const redactedString = "[redacted]"
 
 // Credential is one stored credential.
 type Credential struct {
-	Version   int       `json:"version"`
-	Method    Method    `json:"method"`
-	Server    string    `json:"server"`
-	Token     Secret    `json:"token"`
+	Version int    `json:"version"`
+	Method  Method `json:"method"`
+	Server  string `json:"server"`
+	// Token is the opaque browser session cookie value for MethodSession.
+	Token Secret `json:"token"`
+	// CSRFToken is the session-bound CSRF token returned by GET /api/v1/auth/session.
+	CSRFToken Secret    `json:"csrf_token,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -145,8 +149,8 @@ func (s Store) Load() (Credential, error) {
 	if credential.Version != schemaVersion {
 		return credential, fmt.Errorf("unsupported credential file version %d", credential.Version)
 	}
-	if credential.Method == "" || credential.Token == "" {
-		return credential, errors.New("credential file is incomplete")
+	if credential.Method != MethodSession || credential.Token == "" {
+		return credential, errors.New("credential file is incomplete or uses an unsupported method")
 	}
 
 	return credential, nil
@@ -154,8 +158,8 @@ func (s Store) Load() (Credential, error) {
 
 // Save writes the credential atomically with 0600 permissions.
 func (s Store) Save(credential Credential) error {
-	if credential.Token == "" {
-		return errors.New("refusing to store an empty credential")
+	if credential.Method != MethodSession || credential.Token == "" {
+		return errors.New("refusing to store an incomplete or unsupported credential")
 	}
 	credential.Version = schemaVersion
 

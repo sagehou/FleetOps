@@ -24,6 +24,8 @@ import (
 // syntheticToken is a distinctive value so a leak assertion can search for it.
 const syntheticToken = "synthetic-cli-token-value"
 
+const syntheticCSRF = "synthetic-csrf-token"
+
 // harness is one CLI invocation against a mock Control Plane.
 type harness struct {
 	t           *testing.T
@@ -69,9 +71,10 @@ func (h *harness) withCredential() *harness {
 	h.t.Helper()
 
 	if err := h.credentials.Save(creds.Credential{
-		Method:    creds.MethodBearer,
+		Method:    creds.MethodSession,
 		Server:    h.server.URL,
 		Token:     creds.Secret(syntheticToken),
+		CSRFToken: creds.Secret(syntheticCSRF),
 		CreatedAt: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC),
 	}); err != nil {
 		h.t.Fatalf("Save credential: %v", err)
@@ -321,9 +324,14 @@ func TestNodesListForwardsFilters(t *testing.T) {
 func TestNodeGetSendsTheAuthenticatedRequest(t *testing.T) {
 	t.Parallel()
 
-	var gotAuth string
+	var gotCookie, gotCSRF, gotAuthorization string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
+		cookie, _ := r.Cookie("fleetops_session")
+		if cookie != nil {
+			gotCookie = cookie.Value
+		}
+		gotCSRF = r.Header.Get("X-CSRF-Token")
+		gotAuthorization = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(nodeJSON))
 	})
@@ -332,8 +340,8 @@ func TestNodeGetSendsTheAuthenticatedRequest(t *testing.T) {
 	if code := h.run(h.defaultArgs("node", "get", "11111111-1111-1111-1111-111111111111", "--output", "json")...); code != output.ExitOK {
 		t.Fatalf("exit code = %d, stderr = %s", code, h.stderr.String())
 	}
-	if gotAuth != "Bearer "+syntheticToken {
-		t.Errorf("Authorization = %q", gotAuth)
+	if gotCookie != syntheticToken || gotCSRF != syntheticCSRF || gotAuthorization != "" {
+		t.Errorf("cookie=%q csrf=%q authorization=%q", gotCookie, gotCSRF, gotAuthorization)
 	}
 	if strings.Contains(h.stdout.String(), syntheticToken) || strings.Contains(h.stderr.String(), syntheticToken) {
 		t.Error("the credential must never appear in command output")
@@ -396,44 +404,45 @@ func TestCollectionPolicyHumanOutputShowsResolvedSource(t *testing.T) {
 	}
 }
 
-// --- node metrics (CLI credential gap) --------------------------------------
+// --- node metrics ------------------------------------------------------------
 
-func TestNodeMetricsReportsCredentialGapWithoutRequest(t *testing.T) {
+func TestNodeMetricsRequestsOnePageAndPreservesPageInfo(t *testing.T) {
 	t.Parallel()
 
+	var gotPath, gotQuery string
 	requests := 0
-	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		w.WriteHeader(http.StatusUnauthorized)
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[],"page_info":{"has_more":true,"limit":2,"next_cursor":"mc_next"}}`))
 	})
 	h := newHarness(t, handler).withCredential()
 
-	code := h.run(h.defaultArgs("node", "metrics", "11111111-1111-1111-1111-111111111111", "--output", "json")...)
-	if code != output.ExitUnauthenticated {
-		t.Fatalf("exit code = %d, want %d", code, output.ExitUnauthenticated)
+	code := h.run(h.defaultArgs("node", "metrics",
+		"--from", "2026-01-02T11:00:00Z", "--to", "2026-01-02T12:00:00Z",
+		"--series", "system.cpu.usage_percent", "--labels", `{"interface":"eth0"}`,
+		"--limit", "2", "--order", "desc", "--cursor", "mc_prev", "--output", "json",
+		"11111111-1111-1111-1111-111111111111")...)
+	if code != output.ExitOK {
+		t.Fatalf("exit code = %d, want %d; stdout=%s stderr=%s", code, output.ExitOK, h.stdout.String(), h.stderr.String())
 	}
-	if requests != 0 {
-		t.Errorf("%d requests were sent without a human CLI credential contract", requests)
+	if requests != 1 || gotPath != "/api/v1/nodes/11111111-1111-1111-1111-111111111111/metrics" ||
+		!strings.Contains(gotQuery, "from=2026-01-02T11%3A00%3A00Z") ||
+		!strings.Contains(gotQuery, "series=system.cpu.usage_percent") ||
+		!strings.Contains(gotQuery, "labels=%7B%22interface%22%3A%22eth0%22%7D") ||
+		!strings.Contains(gotQuery, "limit=2") || !strings.Contains(gotQuery, "order=desc") ||
+		!strings.Contains(gotQuery, "cursor=mc_prev") {
+		t.Fatalf("requests=%d path=%q query=%q", requests, gotPath, gotQuery)
 	}
-
-	var document struct {
-		Error struct {
-			Code   string `json:"code"`
-			Detail string `json:"detail"`
-		} `json:"error"`
-		ExitCode int `json:"exit_code"`
+	var page generated.NodeMetricList
+	if err := json.Unmarshal(h.stdout.Bytes(), &page); err != nil {
+		t.Fatalf("output is not a NodeMetricList: %v", err)
 	}
-	if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
-		t.Fatalf("output is not JSON: %v", err)
-	}
-	if document.Error.Code != "unauthenticated" {
-		t.Errorf("code = %q, want unauthenticated", document.Error.Code)
-	}
-	if document.ExitCode != output.ExitUnauthenticated {
-		t.Errorf("exit_code = %d", document.ExitCode)
-	}
-	if !strings.Contains(document.Error.Detail, "#142") || !strings.Contains(document.Error.Detail, "browser session") {
-		t.Errorf("detail %q must name the credential contract gap", document.Error.Detail)
+	if page.Items == nil || !page.PageInfo.HasMore || page.PageInfo.NextCursor == nil ||
+		*page.PageInfo.NextCursor != "mc_next" || page.PageInfo.Limit != 2 {
+		t.Fatalf("output lost page_info: %+v", page)
 	}
 }
 
@@ -482,7 +491,7 @@ func TestUnauthenticatedWithoutCredentialExitsWithAuthCode(t *testing.T) {
 	// contract's 401 is what produces exit code 4. The CLI never invents a credential.
 	var authorizations []string
 	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		authorizations = append(authorizations, r.Header.Get("Cookie"))
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"type":"/problems/unauthenticated","title":"Unauthorized","status":401,"code":"unauthenticated","request_id":"req-401"}`))
@@ -710,7 +719,7 @@ func TestTransportFailureExitsWithUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	credPath := filepath.Join(dir, "credentials.json")
 	store := creds.NewStore(credPath)
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Server: url, Token: creds.Secret(syntheticToken)}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Server: url, Token: creds.Secret(syntheticToken)}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -737,9 +746,9 @@ func TestLoginVerifiesThenStoresCredential(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, jsonHandler(t, map[string]string{
-		"/api/v1/profile": `{"user_id":"44444444-4444-4444-4444-444444444444","username":"sage","locale_settings":{"preferred_locale":"auto","timezone":"auto"},"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}`,
+		"/api/v1/auth/session": `{"user":{"id":"44444444-4444-4444-4444-444444444444","username":"sage"},"session":{},"csrf_token":"synthetic-csrf-response"}`,
 	}))
-	h.env = []string{"FLEETOPS_TOKEN=" + syntheticToken}
+	h.env = []string{"FLEETOPS_SESSION=" + syntheticToken}
 
 	if code := h.run(h.defaultArgs("login", "--output", "json")...); code != output.ExitOK {
 		t.Fatalf("exit code = %d, stderr = %s", code, h.stderr.String())
@@ -799,7 +808,7 @@ func TestLoginRejectsTokenOnTheCommandLine(t *testing.T) {
 	if strings.Contains(message, "--stdin") {
 		t.Errorf("the rejection invents a --stdin flag: %s", message)
 	}
-	for _, want := range []string{"FLEETOPS_TOKEN", "stdin"} {
+	for _, want := range []string{"FLEETOPS_SESSION", "stdin"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("the rejection does not mention %q: %s", want, message)
 		}
@@ -831,7 +840,7 @@ func TestLoginWithEmptyStdinExplainsStdin(t *testing.T) {
 	if !strings.Contains(message, "stdin") {
 		t.Errorf("the hint does not mention stdin: %s", message)
 	}
-	if !strings.Contains(message, "FLEETOPS_TOKEN") {
+	if !strings.Contains(message, "FLEETOPS_SESSION") {
 		t.Errorf("the hint does not offer the environment variable: %s", message)
 	}
 }
@@ -841,7 +850,7 @@ func TestLoginReadsTheCredentialFromStdin(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, jsonHandler(t, map[string]string{
-		"/api/v1/profile": `{"user_id":"44444444-4444-4444-4444-444444444444","username":"sage","locale_settings":{"preferred_locale":"auto","timezone":"auto"},"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}`,
+		"/api/v1/auth/session": `{"user":{"id":"44444444-4444-4444-4444-444444444444","username":"sage"},"session":{},"csrf_token":"synthetic-csrf-response"}`,
 	}))
 	h.stdin = strings.NewReader(syntheticToken + "\n")
 
@@ -853,8 +862,9 @@ func TestLoginReadsTheCredentialFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if credential.Token.Reveal() != syntheticToken {
-		t.Error("the stored credential is not the one supplied on stdin")
+	if credential.Token.Reveal() != syntheticToken || credential.Method != creds.MethodSession ||
+		credential.CSRFToken.Reveal() != "synthetic-csrf-response" {
+		t.Error("the stored session credential does not match the verified session")
 	}
 	// The stored credential is bound to the server that verified it.
 	if credential.Server != h.server.URL {
@@ -870,12 +880,12 @@ func TestLoginReadsTheCredentialFromStdin(t *testing.T) {
 func TestStoredCredentialIsNotSentToAnotherServer(t *testing.T) {
 	t.Parallel()
 
-	const profile = `{"user_id":"44444444-4444-4444-4444-444444444444","username":"sage","locale_settings":{"preferred_locale":"auto","timezone":"auto"},"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}`
+	const profile = `{"user":{"id":"44444444-4444-4444-4444-444444444444","username":"sage"},"session":{},"csrf_token":"synthetic-csrf-response"}`
 
 	// Server A issues the credential. It arrives on stdin rather than in the environment: an
 	// environment credential is deliberately never written to disk, so only the piped form leaves a
 	// stored credential behind, which is the case under test here.
-	serverA := newHarness(t, jsonHandler(t, map[string]string{"/api/v1/profile": profile}))
+	serverA := newHarness(t, jsonHandler(t, map[string]string{"/api/v1/auth/session": profile}))
 	serverA.stdin = strings.NewReader(syntheticToken + "\n")
 	if code := serverA.run(serverA.defaultArgs("login")...); code != output.ExitOK {
 		t.Fatalf("login against A: exit code = %d, stderr = %s", code, serverA.stderr.String())
@@ -885,9 +895,9 @@ func TestStoredCredentialIsNotSentToAnotherServer(t *testing.T) {
 	}
 
 	// Server B must not receive it.
-	var authorizations []string
+	var cookies []string
 	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		cookies = append(cookies, r.Header.Get("Cookie"))
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"type":"/problems/unauthenticated","title":"Unauthorized","status":401,"code":"unauthenticated","request_id":"req-b"}`))
@@ -902,12 +912,12 @@ func TestStoredCredentialIsNotSentToAnotherServer(t *testing.T) {
 	if code := other.run(other.defaultArgs("nodes", "list")...); code != output.ExitUnauthenticated {
 		t.Fatalf("exit code = %d, want %d (stderr %s)", code, output.ExitUnauthenticated, other.stderr.String())
 	}
-	if len(authorizations) != 1 {
-		t.Fatalf("%d requests reached server B, want exactly one", len(authorizations))
+	if len(cookies) != 1 {
+		t.Fatalf("%d requests reached server B, want exactly one", len(cookies))
 	}
-	if authorizations[0] != "" {
-		t.Errorf("server B received Authorization %q; a credential issued for %s must never be sent to %s",
-			authorizations[0], serverA.server.URL, serverB.URL)
+	if cookies[0] != "" {
+		t.Errorf("server B received Cookie %q; a session issued for %s must never be sent to %s",
+			cookies[0], serverA.server.URL, serverB.URL)
 	}
 
 	// The operator is told why, rather than being left with a bare 401.
@@ -923,9 +933,15 @@ func TestStoredCredentialIsNotSentToAnotherServer(t *testing.T) {
 func TestStoredCredentialIsSentToItsOwnServer(t *testing.T) {
 	t.Parallel()
 
-	var authorizations []string
+	var cookies, csrfTokens []string
 	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		cookie, _ := r.Cookie("fleetops_session")
+		if cookie != nil {
+			cookies = append(cookies, cookie.Value)
+		} else {
+			cookies = append(cookies, "")
+		}
+		csrfTokens = append(csrfTokens, r.Header.Get("X-CSRF-Token"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(nodeListJSON))
 	}))
@@ -934,8 +950,8 @@ func TestStoredCredentialIsSentToItsOwnServer(t *testing.T) {
 	if code := h.run("--server", h.server.URL+"/", "nodes", "list", "--output", "json"); code != output.ExitOK {
 		t.Fatalf("exit code = %d, stderr = %s", code, h.stderr.String())
 	}
-	if len(authorizations) != 1 || authorizations[0] != "Bearer "+syntheticToken {
-		t.Errorf("Authorization = %v, want the stored credential", authorizations)
+	if len(cookies) != 1 || cookies[0] != syntheticToken || csrfTokens[0] != syntheticCSRF {
+		t.Errorf("cookies=%v csrf=%v, want the stored browser session", cookies, csrfTokens)
 	}
 }
 
@@ -947,7 +963,7 @@ func TestLoginFailsWhenTheCredentialIsRejected(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"type":"/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated","request_id":"req-1"}`))
 	}))
-	h.env = []string{"FLEETOPS_TOKEN=" + syntheticToken}
+	h.env = []string{"FLEETOPS_SESSION=" + syntheticToken}
 
 	if code := h.run(h.defaultArgs("login")...); code != output.ExitUnauthenticated {
 		t.Fatalf("exit code = %d, want %d", code, output.ExitUnauthenticated)

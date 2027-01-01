@@ -2,9 +2,11 @@ package command
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/cli/apiclient"
 )
@@ -129,12 +131,21 @@ func (a *App) runNodeGet(ctx context.Context, global, args []string) int {
 
 // runNodeMetrics implements `fleetopsctl node metrics <nodeId>`.
 //
-// API v1 publishes GET /api/v1/nodes/{nodeId}/metrics for human browser sessions (#216), but
-// ADR-0012 (#142) leaves human CLI credential issuance/MFA/storage unavailable until a separate
-// contract is approved. The command reports that authentication gap through the MetricsReader
-// seam as unauthenticated without sending a Bearer request to the session-cookie REST route.
+// The command returns exactly one page and preserves the contract's page_info (including the
+// opaque next_cursor); it never follows cursors automatically. The MetricsReader seam takes
+// generated DTOs and no path or method, so it cannot become a generic HTTP forwarder.
 func (a *App) runNodeMetrics(ctx context.Context, global, args []string) int {
-	flags, positional, err := a.parseFlags("node metrics", global, args, nil)
+	var fromRaw, toRaw, series, labelsRaw, order, cursor string
+	var limit int
+	flags, positional, err := a.parseFlags("node metrics", global, args, func(fs *flag.FlagSet) {
+		fs.StringVar(&fromRaw, "from", "", "inclusive lower window_end bound (RFC 3339)")
+		fs.StringVar(&toRaw, "to", "", "inclusive upper window_end bound (RFC 3339)")
+		fs.StringVar(&series, "series", "", "exact series key filter")
+		fs.StringVar(&labelsRaw, "labels", "", `exact label filter as a JSON object, e.g. '{"interface":"eth0"}'`)
+		fs.IntVar(&limit, "limit", 0, "page size between 1 and 200 (default 50)")
+		fs.StringVar(&order, "order", "", "sort order: asc or desc (default desc)")
+		fs.StringVar(&cursor, "cursor", "", "opaque next_cursor returned by the previous page")
+	})
 	if err != nil {
 		return a.usageFailure(flags, err)
 	}
@@ -144,21 +155,38 @@ func (a *App) runNodeMetrics(ctx context.Context, global, args []string) int {
 	if len(positional) != 1 {
 		return a.missingArgument(flags, "node metrics", "<nodeId>")
 	}
-
+	query := apiclient.NodeMetricsQuery{Series: series, Limit: limit, Order: order, Cursor: cursor}
+	if fromRaw != "" {
+		from, parseErr := time.Parse(time.RFC3339Nano, fromRaw)
+		if parseErr != nil {
+			return a.usageFailure(flags, fmt.Errorf("--from must be an RFC 3339 timestamp"))
+		}
+		query.From = from
+	}
+	if toRaw != "" {
+		to, parseErr := time.Parse(time.RFC3339Nano, toRaw)
+		if parseErr != nil {
+			return a.usageFailure(flags, fmt.Errorf("--to must be an RFC 3339 timestamp"))
+		}
+		query.To = to
+	}
+	if labelsRaw != "" {
+		var labels map[string]string
+		if unmarshalErr := json.Unmarshal([]byte(labelsRaw), &labels); unmarshalErr != nil || labels == nil {
+			return a.usageFailure(flags, fmt.Errorf("--labels must be one JSON object mapping names to string values"))
+		}
+		query.Labels = labels
+	}
 	session, err := a.prepare(flags)
 	if err != nil {
 		return a.failWithFlags(flags, err)
 	}
-
-	// The reader takes no path or method, so it cannot become a generic HTTP forwarder that
-	// bypasses the published contract.
-	entries, err := session.client.Metrics().NodeMetrics(ctx, positional[0], apiclient.MetricWindow{})
+	page, err := session.client.Metrics().NodeMetrics(ctx, positional[0], query)
 	if err != nil {
 		return a.fail(session, err)
 	}
-
-	return a.writeDocument(session, entries, func() {
-		session.renderer.Metrics(a.env.Stdout, positional[0], entries)
+	return a.writeDocument(session, page, func() {
+		session.renderer.Metrics(a.env.Stdout, positional[0], page.Items, page.PageInfo)
 	})
 }
 

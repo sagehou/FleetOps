@@ -1,9 +1,15 @@
 package integration
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +110,69 @@ func TestNodeMetricsQuery(t *testing.T) {
 		!second.PageInfo.HasMore && second.PageInfo.NextCursor == nil,
 		"continuation did not reuse the bound filter/window or ended incorrectly: %+v", second)
 	c.Step("two pages returned the exact eth0 dimensions in descending window order with an opaque cursor")
+
+	// Drive the real CLI binary against the real Control Plane using the imported browser session.
+	baseURL, parseErr := url.Parse(base)
+	c.Require(parseErr == nil, "parse Control Plane URL: %v", parseErr)
+	var sessionCookie string
+	for _, cookie := range browser.client.Jar.Cookies(baseURL) {
+		if cookie.Name == "fleetops_session" {
+			sessionCookie = cookie.Value
+		}
+	}
+	c.Require(sessionCookie != "", "browser session cookie was not captured for the CLI")
+	cliDir := filepath.Join(topo.ScratchDir(), "cli-node-metrics")
+	cliEnv := []string{
+		"FLEETOPS_CONFIG=" + filepath.Join(cliDir, "config.json"),
+		"FLEETOPS_CREDENTIALS=" + filepath.Join(cliDir, "credentials.json"),
+		"HOME=" + cliDir,
+	}
+	cliBinary := filepath.Join(binaries, "fleetopsctl")
+	loginExit, loginStdout, loginStderr := runFleetopsctl(ctx, cliBinary, cliEnv, sessionCookie,
+		"--server", base, "--output", "json", "login")
+	c.Require(loginExit == 0, "CLI login exit=%d stdout=%s stderr=%s", loginExit, loginStdout, loginStderr)
+	c.Require(!strings.Contains(loginStdout+loginStderr, sessionCookie), "CLI login output leaked the session cookie")
+	if info, statErr := os.Stat(filepath.Join(cliDir, "credentials.json")); statErr != nil || info.Mode().Perm() != 0o600 {
+		c.Fail("CLI credential file mode = %v err=%v, want 0600", info, statErr)
+	}
+	cliMetricsExit, cliMetricsStdout, cliMetricsStderr := runFleetopsctl(ctx, cliBinary, cliEnv, "",
+		"--server", base, "--output", "json", "node", "metrics",
+		"--from", secondEnd.Add(-time.Minute).Format(time.RFC3339),
+		"--to", firstEnd.Add(time.Minute).Format(time.RFC3339),
+		"--series", "system.network.received_bytes", "--labels", `{"interface":"eth0"}`,
+		"--limit", "1", "--order", "desc", string(node.ID))
+	c.Require(cliMetricsExit == 0, "CLI node metrics exit=%d stdout=%s stderr=%s", cliMetricsExit, cliMetricsStdout, cliMetricsStderr)
+	var cliPage generated.NodeMetricList
+	c.Require(json.Unmarshal([]byte(cliMetricsStdout), &cliPage) == nil && len(cliPage.Items) == 1 &&
+		cliPage.Items[0].WindowEnd.Equal(firstEnd) && cliPage.PageInfo.NextCursor != nil,
+		"CLI node metrics output lost the page: %s", cliMetricsStdout)
+	cliCursor := string(*cliPage.PageInfo.NextCursor)
+	cliSecondExit, cliSecondStdout, cliSecondStderr := runFleetopsctl(ctx, cliBinary, cliEnv, "",
+		"--server", base, "--output", "json", "node", "metrics", "--cursor", cliCursor, string(node.ID))
+	c.Require(cliSecondExit == 0, "CLI continuation exit=%d stdout=%s stderr=%s", cliSecondExit, cliSecondStdout, cliSecondStderr)
+	var cliSecond generated.NodeMetricList
+	c.Require(json.Unmarshal([]byte(cliSecondStdout), &cliSecond) == nil && len(cliSecond.Items) == 1 &&
+		cliSecond.Items[0].WindowEnd.Equal(secondEnd) && !cliSecond.PageInfo.HasMore,
+		"CLI continuation lost the second page: %s", cliSecondStdout)
+	humanExit, humanStdout, humanStderr := runFleetopsctl(ctx, cliBinary, cliEnv, "",
+		"--server", base, "--language", "zh-CN", "node", "metrics",
+		"--from", firstEnd.Add(-time.Minute).Format(time.RFC3339),
+		"--to", firstEnd.Add(time.Minute).Format(time.RFC3339), string(node.ID))
+	c.Require(humanExit == 0 && strings.Contains(humanStdout, "page_info:") &&
+		strings.Contains(humanStdout, "system.network.received_bytes"),
+		"CLI human output lost rows or page_info: exit=%d stdout=%s stderr=%s", humanExit, humanStdout, humanStderr)
+	badCursorExit, badCursorStdout, _ := runFleetopsctl(ctx, cliBinary, cliEnv, "",
+		"--server", base, "--output", "json", "node", "metrics", "--cursor", cliCursor+"x", string(node.ID))
+	var cliProblem struct {
+		Error struct {
+			Code     string `json:"code"`
+			Recovery string `json:"recovery"`
+		} `json:"error"`
+	}
+	c.Require(badCursorExit != 0 && json.Unmarshal([]byte(badCursorStdout), &cliProblem) == nil &&
+		cliProblem.Error.Code == "validation_failed" && cliProblem.Error.Recovery == "refresh_cursor",
+		"CLI invalid cursor exit=%d stdout=%s", badCursorExit, badCursorStdout)
+	c.Step("real fleetopsctl logged in with the browser session and preserved both metric pages, human page_info and refresh_cursor errors")
 
 	tampered := url.Values{}
 	tampered.Set("cursor", cursor+"x")
@@ -211,4 +280,25 @@ func metricRollup(series string, kind generated.MetricKind, unit generated.Metri
 		item.StateValue, item.Transitions = &state, &transitions
 	}
 	return item
+}
+
+func runFleetopsctl(ctx context.Context, binary string, env []string, stdin string, args ...string) (int, string, string) {
+	command := exec.CommandContext(ctx, binary, args...)
+	command.Env = append(os.Environ(), env...)
+	if stdin != "" {
+		command.Stdin = strings.NewReader(stdin + "\n")
+	}
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	exit := 0
+	if err != nil {
+		exit = 1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exit = exitErr.ExitCode()
+		}
+	}
+	return exit, stdout.String(), stderr.String()
 }

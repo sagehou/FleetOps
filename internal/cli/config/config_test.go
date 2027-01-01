@@ -105,7 +105,7 @@ func TestResolvePrecedence(t *testing.T) {
 		config.EnvServer + "=https://env.example.com",
 		config.EnvOutput + "=json",
 		config.EnvLanguage + "=zh-CN",
-		config.EnvToken + "=env-token",
+		config.EnvSession + "=env-token",
 	}
 
 	cases := []struct {

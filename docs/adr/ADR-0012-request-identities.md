@@ -14,13 +14,15 @@ compares the inventory with both the generated bundle and registered handlers.
 
 ## Decision
 
-1. **Human REST (#3, #8, #13, #31).** The 33 existing human operations accept
+1. **Human REST (#3, #8, #13, #31).** The existing human operations accept
    only the browser session cookie. OpenAPI's global default is narrowed to
    `sessionCookie`; a Bearer header is refused rather than ignored, and a request
    carrying both a cookie and an Authorization header is rejected as mixed
-   credentials. Human CLI access remains unavailable until #8/#13 define a
-   separate human credential issuance, MFA, storage, renewal, scope reduction and
-   revocation contract. No MCP or Agent credential grants human REST access.
+   credentials. #142 initially left human CLI access unavailable; #317 later
+   defined the human CLI credential as the same existing browser session cookie
+   imported through `fleetopsctl login` (verified with `GET /api/v1/auth/session`,
+   stored 0600 and server-bound with its CSRF token), not a new credential type.
+   No MCP or Agent credential grants human REST access.
 2. **Agent rotation (#3, #9, #30).** Rotation declares and accepts only
    `agentSignature`; the separate old-key possession proof is retained. Cookie
    and Bearer credentials never stand in for either proof.
@@ -77,6 +79,7 @@ The CLI column describes attempted calls, not successful authentication.
 | DELETE /api/v1/nodes/{nodeId}/log-sources/{sourceId} | Write | - | nodes.write, source belongs to selected node |
 | POST /mcp | Call | MCP | per-method, tool, resource and subscription grants |
 | DELETE /mcp | Terminate | MCP | caller kind and ID match own compatibility session |
+| GET /api/v1/nodes/{nodeId}/metrics | Read | - | nodes.metrics.read, current node/group scope and bounded public cursor |
 
 ## Identity lifecycle
 
@@ -143,9 +146,9 @@ The [CLI login probe](../../internal/cli/command/auth.go) attempts GET
 in #137. The [node commands](../../internal/cli/command/nodes.go) use three
 [REST reads](../../internal/cli/apiclient/client.go) in the table. Public health
 checks do not prove login. Issue #216 published `GET /api/v1/nodes/{nodeId}/metrics`
-for the browser session cookie; the CLI `node metrics` reader remains unavailable
-until the human CLI credential contract above is approved. The separate MCP CLI
-does not establish a human REST credential.
+for the browser session cookie; #317 imports that cookie into the CLI through
+`fleetopsctl login` without a new credential type. The separate MCP CLI does not
+establish a human REST credential.
 
 Keeping the global alternatives would continue advertising unusable access.
 Accepting arbitrary Bearer tokens or copying cookies into Authorization would

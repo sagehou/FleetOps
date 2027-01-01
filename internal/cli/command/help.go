@@ -40,7 +40,7 @@ var commandTable = []commandEntry{
 	{Usage: "health [live|ready]", Description: "report Control Plane health (default: ready)"},
 	{Usage: "nodes list [--limit N] [--status S] [--search Q]", Description: "list nodes visible to this account"},
 	{Usage: "node get <nodeId>", Description: "read one node"},
-	{Usage: "node metrics <nodeId>", Description: "read metric history for one node (pending human CLI credentials; see docs/CLI.md)"},
+	{Usage: "node metrics <nodeId>", Description: "read one page of stored metric rollups for one node"},
 	{Usage: "collection-policy get <nodeId>", Description: "read the effective collection policy of one node"},
 	{Usage: "mcp config generate --profile P --alias A --endpoint URL --contract-version V", Description: "print a paste-ready MCP client entry without writing anything"},
 	{Usage: "mcp config install --profile P --alias A --endpoint URL --contract-version V", Description: "install the entry, preserving other MCP servers and backing up first"},
@@ -51,7 +51,7 @@ var commandTable = []commandEntry{
 	{Usage: "mcp config rollback <alias>", Description: "restore the newest backup of one client configuration"},
 	{Usage: "mcp config rotate <alias> --secret-stdin", Description: "replace the stored credential without rewriting the configuration"},
 	{Usage: "mcp config remove <alias>", Description: "remove the FleetOps entry and its stored credential"},
-	{Usage: "login [--server URL]", Description: "verify and store a credential (token from stdin or FLEETOPS_TOKEN)"},
+	{Usage: "login [--server URL]", Description: "verify and store the imported browser session cookie (stdin or FLEETOPS_SESSION)"},
 	{Usage: "logout", Description: "remove the stored credential"},
 	{Usage: "status", Description: "show resolved server, credential and locale settings"},
 }
@@ -78,7 +78,7 @@ var environmentHelp = []struct {
 	help string
 }{
 	{config.EnvServer, "Control Plane base URL"},
-	{config.EnvToken, "credential; never written to disk when set"},
+	{config.EnvSession, "credential; never written to disk when set"},
 	{config.EnvOutput, "default --output value"},
 	{config.EnvLanguage, "default --language value"},
 	{config.EnvConfig, "config file path"},

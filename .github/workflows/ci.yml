@@ -5321,6 +5321,14 @@ jobs:
           go test -race -covermode=atomic -coverprofile=dist/cli/coverage.out ./internal/cli/... \
             -v 2>&1 | tee dist/cli/cli-test.log
 
+      - name: Assert the CLI acceptance tests ran
+        run: |
+          set -euo pipefail
+          for name in TestReadOnlyQueriesAgainstTemporaryControlPlane TestLoginReadsTheCredentialFromStdin TestLoginVerifiesThenStoresCredential TestNodeMetricsRequestsOnePageAndPreservesPageInfo; do
+            grep -Fq -- "--- PASS: ${name} " dist/cli/cli-test.log || { echo "::error title=Missing CLI test::${name}"; exit 1; }
+          done
+          echo "CLI acceptance tests ran"
+
       - name: Coverage summary
         if: always()
         run: |

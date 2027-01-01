@@ -95,9 +95,9 @@ var catalog = map[i18n.MessageID]map[string]string{
 	MsgLoginStored:        {"en-US": "Stored credential for {server}.", "zh-CN": "已保存 {server} 的凭据。"},
 	MsgLoginVerifiedAs:    {"en-US": "Verified as {username}.", "zh-CN": "已验证身份：{username}。"},
 	MsgLoginLoggedOut:     {"en-US": "Removed the stored credential.", "zh-CN": "已删除保存的凭据。"},
-	MsgLoginTokenRejected: {"en-US": "Do not pass the credential as a flag: it would be visible in process listings and shell history. Use the {env} environment variable, or pipe it on stdin.", "zh-CN": "凭据不能通过命令行参数传入：它会出现在进程列表和 shell 历史中。请改用环境变量 {env}，或通过 stdin 传入。"},
-	MsgLoginNeedStdin:     {"en-US": "No credential supplied. Pipe it on stdin, or set the {env} environment variable.", "zh-CN": "未提供凭据。请通过 stdin 传入，或设置环境变量 {env}。"},
-	MsgLoginTokenEnv:      {"en-US": "The credential was read from the {env} environment variable and was not written to disk.", "zh-CN": "凭据来自环境变量 {env}，未写入磁盘。"},
+	MsgLoginTokenRejected: {"en-US": "Do not pass the session cookie as a flag: it would be visible in process listings and shell history. Use the {env} environment variable, or pipe it on stdin.", "zh-CN": "会话 Cookie 不能通过命令行参数传入：它会出现在进程列表和 shell 历史中。请改用环境变量 {env}，或通过 stdin 传入。"},
+	MsgLoginNeedStdin:     {"en-US": "No session cookie supplied. Pipe it on stdin, or set the {env} environment variable.", "zh-CN": "未提供会话 Cookie。请通过 stdin 传入，或设置环境变量 {env}。"},
+	MsgLoginTokenEnv:      {"en-US": "The session cookie was read from the {env} environment variable and was not written to disk.", "zh-CN": "会话 Cookie 来自环境变量 {env}，未写入磁盘。"},
 
 	// Status.
 	MsgStatusTitle:               {"en-US": "fleetopsctl status", "zh-CN": "fleetopsctl 状态"},
