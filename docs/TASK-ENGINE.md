@@ -817,9 +817,10 @@ still hold the operation permission, capability and scope, the frozen plan and s
 the target is owned by the task node and is active and not tombstoned in the current graph, and no
 earlier permit for the same key has expired. A refusal writes no permit and no success audit; an
 authorization refusal is recorded once by the existing Agent denial audit. A retry with identical
-content returns the original permit and its fixed expiry without a second audit event, while
-different content for the same `(task, attempt, step, sub_operation)` conflicts. An expired permit
-is never reissued for that key. Expiry is the earliest of 30 seconds, the task and attempt leases,
+content returns the original permit and its fixed expiry without a second audit event while all
+preconditions still hold; drift or expiry refuses the replay. Different content for the same
+`(task, attempt, step, sub_operation)` conflicts, and an expired permit is never reissued for that
+key. Expiry is the earliest of 30 seconds, the task and attempt leases,
 the attempt ceiling and the task deadline. The response carries only the confirmation id, binding
 digest, expiry and audit id; the `task.write_confirmed` audit detail carries the task, attempt,
 step, fixed sub-operation, operation, confirmation id, binding digest, expiry and resource list,

@@ -141,13 +141,16 @@ type ReadRunner interface {
 
 // ImpactAnalyzer is the narrow Issue #41 port the plan service uses.
 //
-// It is deliberately two methods, not the whole Resource Graph surface: plan creation captures a
-// read-only snapshot, and submission re-runs the same analysis as an execution precondition. A
-// nil analyzer is valid for embedders and focused tests; in that case a plan records the explicit
-// empty snapshot rather than guessing impact. The Control Plane wires the real graph service.
+// It is deliberately narrow, not the whole Resource Graph surface: plan creation captures a
+// read-only preview, submission re-runs the execution precondition with its denial audit, and the
+// task confirmation path re-runs the same analysis under the writer lock without writing audits so
+// the single SQLite writer cannot self-lock. A nil analyzer is valid for embedders and focused
+// tests; in that case a plan records the explicit empty snapshot rather than guessing impact. The
+// Control Plane wires the real graph service.
 type ImpactAnalyzer interface {
 	AnalyzeImpact(ctx context.Context, actor app.Actor, request app.ImpactRequest) (app.ImpactAnalysis, error)
 	VerifyImpactComplete(ctx context.Context, actor app.Actor, request app.ImpactRequest) (domain.ImpactSnapshot, error)
+	VerifyImpactCompleteForTask(ctx context.Context, actor app.Actor, request app.ImpactRequest) (domain.ImpactSnapshot, error)
 }
 
 // Config configures the Task Engine.

@@ -431,14 +431,7 @@ func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, repos persi
 			Depth:   plan.ImpactProvenance.Depth,
 			Types:   plan.ImpactProvenance.Types,
 		}
-		var fresh domain.ImpactSnapshot
-		if verifier, ok := s.impact.(interface {
-			VerifyImpactCompleteForTask(context.Context, app.Actor, app.ImpactRequest) (domain.ImpactSnapshot, error)
-		}); ok {
-			fresh, err = verifier.VerifyImpactCompleteForTask(ctx, creator, request)
-		} else {
-			fresh, err = s.impact.VerifyImpactComplete(ctx, creator, request)
-		}
+		fresh, err := s.impact.VerifyImpactCompleteForTask(ctx, creator, request)
 		if err != nil {
 			return err
 		}

@@ -429,6 +429,14 @@ func (s *confirmImpactStub) AnalyzeImpact(context.Context, app.Actor, app.Impact
 }
 
 func (s *confirmImpactStub) VerifyImpactComplete(_ context.Context, actor app.Actor, _ app.ImpactRequest) (domain.ImpactSnapshot, error) {
+	return s.verify(actor)
+}
+
+func (s *confirmImpactStub) VerifyImpactCompleteForTask(_ context.Context, actor app.Actor, _ app.ImpactRequest) (domain.ImpactSnapshot, error) {
+	return s.verify(actor)
+}
+
+func (s *confirmImpactStub) verify(actor app.Actor) (domain.ImpactSnapshot, error) {
 	s.calls++
 	if actor.Principal.Kind != domain.PrincipalKindUser {
 		return domain.ImpactSnapshot{}, app.NewAuthError(app.AuthCodePermissionDenied,
