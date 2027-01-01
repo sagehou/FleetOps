@@ -147,3 +147,76 @@ func TestHelperRechecksExpiryAfterAcceptance(t *testing.T) {
 		t.Fatalf("expired during audit: status=%s reason=%s calls=%d", response.Status, response.ReasonCode, len(f.host.Calls()))
 	}
 }
+
+// TestHelperRejectsConfirmationReplayAfterRestart proves a consumed confirmation stays single-use
+// across helper restart and journal rotation even when the replay carries a fresh nonce.
+func TestHelperRejectsConfirmationReplayAfterRestart(t *testing.T) {
+	directory := t.TempDir()
+	journalPath := filepath.Join(directory, "audit.jsonl")
+	firstJournal, err := helper.OpenJournal(helper.JournalConfig{Path: journalPath})
+	if err != nil {
+		t.Fatalf("open the first journal: %v", err)
+	}
+	first := newFixture(t, func(config *helper.Config) { config.Audit = firstJournal })
+	original := first.request(t, nil)
+	if response := first.send(t, original); response.Status != protocol.StatusOK || response.ReasonCode != "" {
+		t.Fatalf("first execution: status=%s reason=%s", response.Status, response.ReasonCode)
+	}
+	if calls := first.host.Calls(); len(calls) != 1 {
+		t.Fatalf("first host calls = %v, want one", calls)
+	}
+	first.cleanup()
+	if err := firstJournal.Close(); err != nil {
+		t.Fatalf("close the first journal: %v", err)
+	}
+	rotated, err := helper.OpenJournal(helper.JournalConfig{Path: journalPath, MaxBytes: 512})
+	if err != nil {
+		t.Fatalf("reopen the journal: %v", err)
+	}
+	t.Cleanup(func() { _ = rotated.Close() })
+	for index := 0; index < 8; index++ {
+		if err := rotated.Record(context.Background(), helper.AuditRecord{
+			AuditID: "rotation", Phase: "result", Outcome: protocol.StatusOK,
+		}); err != nil {
+			t.Fatalf("rotate journal record %d: %v", index, err)
+		}
+	}
+	second := newFixture(t, func(config *helper.Config) {
+		config.Audit = rotated
+		config.Keys = []helper.TrustedKey{{Fingerprint: first.key.Fingerprint, PublicKey: first.key.PublicKey}}
+	})
+	replay := original
+	replay.RequestID = "request-confirmation-replay"
+	replay.Nonce = uniqueNonce()
+	first.sign(t, &replay)
+	response := second.send(t, replay)
+	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonConfirmationReplayed {
+		t.Fatalf("confirmation replay after restart: status=%s reason=%s", response.Status, response.ReasonCode)
+	}
+	if calls := second.host.Calls(); len(calls) != 0 {
+		t.Fatalf("replayed confirmation reached the host: %v", calls)
+	}
+}
+
+// TestHelperDeniesUnavailableConfirmationStore proves a broken confirmation ledger refuses the
+// call before any host access.
+func TestHelperDeniesUnavailableConfirmationStore(t *testing.T) {
+	directory := t.TempDir()
+	journalPath := filepath.Join(directory, "audit.jsonl")
+	if err := os.WriteFile(journalPath+".confirmations", []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("preset the confirmation store path: %v", err)
+	}
+	journal, err := helper.OpenJournal(helper.JournalConfig{Path: journalPath})
+	if err != nil {
+		t.Fatalf("open the journal: %v", err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+	f := newFixture(t, func(config *helper.Config) { config.Audit = journal })
+	response := f.send(t, f.request(t, nil))
+	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonAuditUnavailable {
+		t.Fatalf("unavailable confirmation store: status=%s reason=%s", response.Status, response.ReasonCode)
+	}
+	if calls := f.host.Calls(); len(calls) != 0 {
+		t.Fatalf("the host executed without a durable confirmation store: %v", calls)
+	}
+}

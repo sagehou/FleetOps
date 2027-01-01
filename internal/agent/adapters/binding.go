@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // PlanBinding is the approved plan content a privileged adapter re-fingerprints.
@@ -72,6 +73,22 @@ type OperationBinding struct {
 	// content is bound by its digest in the approved parameter hash, not by the plan projection.
 	// A non-drop-in step leaves it nil.
 	Dropin *DropinSpec
+	// Confirmation is the short-lived single-use Control Plane permit for this exact write.
+	// A privileged adapter refuses a call without one.
+	Confirmation *WriteConfirmation
+}
+
+// WriteConfirmation is the short-lived single-use permit issued by the Control Plane for one
+// fixed host write. It binds the task, attempt, step, fixed sub-operation, operation, parameter
+// hash, plan digests and complete modified resource set through BindingDigest.
+type WriteConfirmation struct {
+	ConfirmationID string
+	BindingDigest  string
+	ExpiresAt      time.Time
+	AuditID        string
+	Attempt        int64
+	SubOperation   int64
+	ResourceIDs    []string
 }
 
 // Complete reports whether the binding carries everything a privileged adapter needs.

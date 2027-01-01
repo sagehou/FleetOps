@@ -291,6 +291,10 @@ func (c *Client) boundBinding(ctx context.Context) (adapters.OperationBinding, e
 		return adapters.OperationBinding{}, fmt.Errorf(
 			"%w: a privileged call requires an approved task binding", adapters.ErrDenied)
 	}
+	if binding.Confirmation == nil {
+		return adapters.OperationBinding{}, fmt.Errorf(
+			"%w: a privileged call requires a single-use write confirmation", adapters.ErrDenied)
+	}
 	return binding, nil
 }
 
@@ -329,11 +333,48 @@ func (c *Client) buildRequest(binding adapters.OperationBinding, operation strin
 		KeyFingerprint:  key.Fingerprint,
 	}
 	if operation != protocol.DescribeOperation {
+		if binding.Confirmation == nil {
+			return protocol.Request{}, fmt.Errorf(
+				"%w: a privileged call requires a single-use write confirmation", adapters.ErrDenied)
+		}
+		confirmation := binding.Confirmation
+		if !now.Before(confirmation.ExpiresAt) {
+			return protocol.Request{}, fmt.Errorf(
+				"%w: the write confirmation has expired", adapters.ErrDenied)
+		}
 		parametersHash, hashErr := protocol.ParametersHashFor(operation, target.ResourceID, dropin)
 		if hashErr != nil {
 			return protocol.Request{}, fmt.Errorf("helper client: hash the approved parameters: %w", hashErr)
 		}
+		expected, digestErr := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+			TaskID:            binding.TaskID,
+			Attempt:           confirmation.Attempt,
+			StepID:            binding.StepID,
+			SubOperation:      confirmation.SubOperation,
+			AgentID:           c.config.AgentID,
+			Operation:         operation,
+			ParametersHash:    parametersHash,
+			PlanFingerprint:   binding.PlanFingerprint,
+			PlanBindingDigest: binding.Plan.BindingDigest,
+			ResourceIDs:       append([]string(nil), confirmation.ResourceIDs...),
+		})
+		if digestErr != nil {
+			return protocol.Request{}, fmt.Errorf("helper client: hash the write confirmation: %w", digestErr)
+		}
+		if expected != confirmation.BindingDigest {
+			return protocol.Request{}, fmt.Errorf(
+				"%w: the write confirmation does not bind this invocation", adapters.ErrDenied)
+		}
 		request.ParametersHash = parametersHash
+		request.Attempt = confirmation.Attempt
+		request.SubOperation = confirmation.SubOperation
+		request.ResourceIDs = append([]string(nil), confirmation.ResourceIDs...)
+		request.ConfirmationID = confirmation.ConfirmationID
+		request.ConfirmationBindingDigest = confirmation.BindingDigest
+		request.ConfirmationExpiresAt = confirmation.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		if confirmation.ExpiresAt.Before(now.Add(protocol.MaxValidity)) {
+			request.ExpiresAt = confirmation.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	canonical, err := request.Canonical()
 	if err != nil {

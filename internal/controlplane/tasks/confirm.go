@@ -2,9 +2,6 @@ package tasks
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -446,26 +443,13 @@ func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, repos persi
 	}
 }
 
-type writeConfirmationBinding struct {
-	TaskID            string   `json:"task_id"`
-	Attempt           int      `json:"attempt"`
-	StepID            string   `json:"step_id"`
-	SubOperation      int      `json:"sub_operation"`
-	AgentID           string   `json:"agent_id"`
-	Operation         string   `json:"operation"`
-	ParametersHash    string   `json:"parameters_hash"`
-	PlanFingerprint   string   `json:"plan_fingerprint"`
-	PlanBindingDigest string   `json:"plan_binding_digest"`
-	ResourceIDs       []string `json:"resource_ids"`
-}
-
 func writeConfirmationBindingDigest(input app.TaskStepConfirmationRequest, resources []domain.ResourceID) (string, error) {
 	ids := append([]string(nil), resources...)
-	encoded, err := json.Marshal(writeConfirmationBinding{
+	return domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
 		TaskID:            input.TaskID,
-		Attempt:           input.Attempt,
+		Attempt:           int64(input.Attempt),
 		StepID:            input.StepID,
-		SubOperation:      input.SubOperation,
+		SubOperation:      int64(input.SubOperation),
 		AgentID:           input.AgentID,
 		Operation:         input.Operation,
 		ParametersHash:    input.ParametersHash,
@@ -473,9 +457,4 @@ func writeConfirmationBindingDigest(input app.TaskStepConfirmationRequest, resou
 		PlanBindingDigest: input.PlanBindingDigest,
 		ResourceIDs:       ids,
 	})
-	if err != nil {
-		return "", fmt.Errorf("canonicalize write confirmation binding: %w", err)
-	}
-	sum := sha256.Sum256(encoded)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }

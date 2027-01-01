@@ -153,9 +153,12 @@ private keys and mount contents cannot reach the Control Plane through this tabl
 is an immutable dry-run plan keyed by its canonical fingerprint; a trigger refuses UPDATE, and an
 approval is an audit event rather than a row update.
 
-The Agent keeps its own history in `agent_compose_snapshot` at migration level 11. The safe
-projection and the local file bodies are separate columns so a history read never selects a body.
-The body is retained only for a non-sensitive file and never leaves the node.
+The Agent keeps its own history in `agent_compose_snapshot` at migration level 11 and the
+write-confirmation ledger `agent_task_write` at migration level 12. The ledger records the fixed
+write identity before the Control Plane confirmation request, stores the matching permit before a
+helper call, and keeps its request identity and terminal decision immutable; a trigger refuses
+deletion. The safe projection and the local file bodies are separate columns so a history read
+never selects a body. The body is retained only for a non-sensitive file and never leaves the node.
 
 **Issues appending a migration** (current owners):
 

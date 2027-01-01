@@ -45,6 +45,26 @@ func (c *startClient) ReportTaskResult(_ context.Context, _ string, report gener
 	return c.task, nil
 }
 
+func (c *startClient) ConfirmTaskStep(_ context.Context, taskID, stepID string, request generated.TaskStepConfirmationRequest) (generated.TaskStepConfirmation, error) {
+	resources := make([]string, 0, len(request.ResourceIds))
+	for _, id := range request.ResourceIds {
+		resources = append(resources, string(id))
+	}
+	digest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: taskID, Attempt: request.Attempt, StepID: stepID, SubOperation: request.SubOperation,
+		AgentID: string(request.AgentID), Operation: request.Operation,
+		ParametersHash: request.ParametersHash, PlanFingerprint: request.PlanFingerprint,
+		PlanBindingDigest: request.PlanBindingDigest, ResourceIDs: resources,
+	})
+	if err != nil {
+		return generated.TaskStepConfirmation{}, err
+	}
+	return generated.TaskStepConfirmation{
+		ConfirmationID: "confirmation-start", BindingDigest: digest,
+		ExpiresAt: time.Now().UTC().Add(time.Minute), AuditID: "audit-start",
+	}, nil
+}
+
 func TestTaskStartConfirmation(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

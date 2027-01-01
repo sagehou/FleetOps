@@ -78,6 +78,7 @@ func exerciseLostTaskResponses(ctx context.Context, t *testing.T, c *caseRecorde
 			Client:       signedTaskClient(c, topo, wire, agentID, stored),
 			AgentID:      agentID,
 			Attempts:     state.NewTaskStore(db),
+			Writes:       state.NewTaskWriteStore(db),
 			Executor:     executor,
 			Capabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle},
 		})
@@ -115,11 +116,11 @@ func exerciseLostTaskResponses(ctx context.Context, t *testing.T, c *caseRecorde
 	runner.requireIdle(c)
 	c.Step("lost claim response followed by reduced capabilities preserved the original lease without execution")
 	poll(path+"/result", false)
-	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusOK)
+	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusOK, http.StatusOK)
 	requireAttempt("succeeded")
 	poll("", true)
 	wire.requireStatuses(c, http.StatusOK)
-	wire.requirePaths(c, claim, claim, claim, path+"/progress", path+"/result", claim)
+	wire.requirePaths(c, claim, claim, claim, path+"/progress", path+"/steps/target-1/confirm", path+"/result", claim)
 	requireAttempt("succeeded")
 	runner.requireRestart(c, agentID, nodeID, taskID, fingerprint)
 	requireTaskTransitions(ctx, c, topo, agentID, planID, taskID)

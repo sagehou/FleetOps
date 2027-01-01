@@ -80,6 +80,7 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 			Client:       client,
 			AgentID:      agentID,
 			Attempts:     attempts,
+			Writes:       state.NewTaskWriteStore(db),
 			Executor:     executor,
 			Capabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle},
 		})
@@ -151,7 +152,7 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 	c.Step("verified capability-only enrollment had no host writes, then granted systemd.unit.write on the enrolled node")
 
 	c.NoError(poll(key), "execute approved task through the signed loop")
-	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusOK)
+	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusOK, http.StatusOK)
 	c.NoError(poll(key), "poll after completion")
 	wire.requireStatuses(c, http.StatusOK)
 	runner.requireRestart(c, agentID, enrolled.NodeID, taskID, fingerprint)
@@ -229,6 +230,7 @@ func holdSignedTask(ctx context.Context, t *testing.T, c *caseRecorder, topo *to
 			Client:       &delayedClaim{TaskClient: client, pending: &claim},
 			AgentID:      agentID,
 			Attempts:     state.NewTaskStore(db),
+			Writes:       state.NewTaskWriteStore(db),
 			Executor:     executor,
 			Capabilities: capabilities,
 		})

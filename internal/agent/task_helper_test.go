@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -166,12 +168,19 @@ func checkHelperCheckpoint(t *testing.T, scenario helperScenario) {
 		records[1].Outcome != protocol.StatusOK || records[0].AuditID == "" || records[0].AuditID != records[1].AuditID {
 		t.Fatal("missing correlated helper acceptance and result")
 	}
+	confirmationID := peer.lastConfirmationID
+	confirms := peer.confirms
+	if confirms != 1 || confirmationID == "" {
+		t.Fatalf("confirmation requests=%d id=%q, want one", confirms, confirmationID)
+	}
 	for _, record := range records {
 		if record.AgentID != peer.agentID || record.NodeID != taskPeerNodeID || record.TaskID != string(task.ID) ||
 			record.StepID != task.Steps[0].StepID || record.PlanBindingDigest != *task.PlanBindingDigest ||
 			record.RequestID == "" || record.RequestID != records[0].RequestID ||
-			record.ResourceID != *task.Targets[1].ScopeID || record.PlanFingerprint != *task.PlanFingerprint {
-			t.Fatal("helper audit does not match the signed claim")
+			record.ResourceID != *task.Targets[1].ScopeID || record.PlanFingerprint != *task.PlanFingerprint ||
+			record.ConfirmationID != confirmationID || record.ConfirmationBindingDigest == "" ||
+			record.ConfirmationExpiresAt == "" || record.Attempt != 1 || record.SubOperation != 0 {
+			t.Fatal("helper audit does not match the signed claim and write confirmation")
 		}
 	}
 }
@@ -264,4 +273,99 @@ func helperRestartTask(t *testing.T) generated.Task {
 		Status:         generated.StepStatusPending,
 	}}
 	return task
+}
+
+func TestSignedHelperConfirmationRefusalZeroCalls(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		confirmStatus  int
+		mutate         func(*generated.TaskStepConfirmation)
+		wantResults    int
+		wantFailure    bool
+		wantOutcome    string
+		wantReasonCode string
+	}{
+		{name: "precondition refused", confirmStatus: 409, wantResults: 1, wantFailure: true,
+			wantOutcome: string(domain.TaskOutcomeFailed), wantReasonCode: "write_confirmation_refused"},
+		{name: "permission refused", confirmStatus: 403, wantResults: 0},
+		{name: "mismatched response binding", mutate: func(confirmation *generated.TaskStepConfirmation) {
+			confirmation.BindingDigest = "sha256:" + strings.Repeat("0", 64)
+		}, wantResults: 1, wantFailure: true, wantOutcome: string(domain.TaskOutcomeFailed),
+			wantReasonCode: "write_confirmation_refused"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			peer, options := newTaskPeer(t)
+			task := helperRestartTask(t)
+			peer.mu.Lock()
+			peer.task = task
+			peer.helperTask = true
+			peer.confirmStatus = testCase.confirmStatus
+			peer.mutateConfirm = testCase.mutate
+			peer.expectFailure = testCase.wantFailure
+			peer.mu.Unlock()
+
+			ctx := context.Background()
+			revision := config.DefaultRevision(peer.now)
+			revision.Revision = 1
+			revision.EnabledCapabilities = []generated.AgentCapabilityKind{generated.AgentCapabilityKindDockerLifecycle}
+			initial, err := New(ctx, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyErr := initial.Config().Apply(ctx, revision, peer.now)
+			if err := initial.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if applyErr != nil {
+				t.Fatal(applyErr)
+			}
+			path := filepath.Join(t.TempDir(), "helper.jsonl")
+			docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "app-1", Name: "app-1", Status: "running"}}}
+			options.Host = adapters.Host{Docker: docker}
+			journal, err := helper.OpenJournal(helper.JournalConfig{Path: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = journal.Close() })
+			host, socket := startBoundHelper(t, options.DataDir, peer.agentID, taskPeerNodeID, journal)
+			options.PrivilegedHelper = &PrivilegedHelperOptions{
+				SocketPath: socket, Mode: PrivilegedHelperModeRequired, Timeout: 2 * time.Second,
+			}
+			runtime := openSignedTaskRuntime(t, options)
+			if err := runtime.taskLoop.RunOnce(ctx); err != nil {
+				t.Fatalf("task loop: %v", err)
+			}
+			if calls := host.Calls(); len(calls) != 0 || len(docker.LifecycleCalls) != 0 {
+				t.Fatalf("refused confirmation reached a host: helper=%v local=%v", calls, docker.LifecycleCalls)
+			}
+			records := helperOperationRecords(t, path, task.Type)
+			if len(records) != 0 {
+				t.Fatalf("helper operation records = %d, want 0", len(records))
+			}
+			peer.mu.Lock()
+			confirms, results := peer.confirms, peer.results
+			peer.mu.Unlock()
+			if confirms != 1 || results != testCase.wantResults {
+				t.Fatalf("confirms=%d results=%d, want 1/%d", confirms, results, testCase.wantResults)
+			}
+			if testCase.wantResults > 0 {
+				reports := peer.resultList
+				if len(reports) != 1 || reports[0].Result.Outcome != testCase.wantOutcome ||
+					reports[0].Result.ExitSummary["reason_code"] != testCase.wantReasonCode {
+					t.Fatalf("result report = %+v", reports)
+				}
+			}
+			db, err := state.Open(ctx, options.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			record, err := state.NewTaskWriteStore(db).GetWrite(ctx, string(task.ID), 1, task.Steps[0].StepID, 0)
+			if err != nil || record.State != state.TaskWriteRefused || record.FailureReason == "" {
+				t.Fatalf("local write record = %+v, err=%v", record, err)
+			}
+		})
+	}
 }

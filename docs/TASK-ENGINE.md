@@ -700,9 +700,10 @@ The standalone Agent builds one signed HTTP client from the enrolled identity an
 key and uses it for telemetry, configuration and, with the explicit `-task-polling`
 opt-in, task polling (#169). The runtime assigns that client to the task loop only
 when polling is opted in; an explicitly injected client keeps precedence and needs
-no flag. Task polling stays off by default so production polling remains disabled
-until #291's per-write confirmation is deployed. An Agent with no enrolled identity
-has no task transport and does not poll. The signed loop uses temporary SQLite
+no flag. Task polling stays off by default; the per-write confirmation required by
+#291 is now enforced by the Agent and helper whenever a task does run, while formal
+production enablement remains a separate owner decision. An Agent with no enrolled
+identity has no task transport and does not poll. The signed loop uses temporary SQLite
 state, a temporary identity key and a loopback HTTP peer. All host effects are
 simulated.
 
@@ -826,11 +827,19 @@ digest, expiry and audit id; the `task.write_confirmed` audit detail carries the
 step, fixed sub-operation, operation, confirmation id, binding digest, expiry and resource list,
 never command output or configuration content.
 
-This slice owns the server contract, migration `0043_task_step_confirmations`, immutable permit
-store, service and route plus their unit and HTTP tests. The Agent does not yet require a permit
-before invoking the helper and the helper does not yet persist consumed confirmation ids;
-`-task-polling` remains off by default and the production path stays closed until that wiring and
-its integration evidence land under #291.
+The Agent task loop attaches a per-attempt confirmation gate to every executor. Before one host
+write, the executor asks the gate; the gate persists the fixed write identity in the Agent's
+`agent_task_write` ledger (migration level 12), calls the confirm route, validates the returned
+binding digest and expiry against the exact request, persists the permit as confirmed, and only
+then lets the executor invoke a host adapter. A refused, mismatched, expired, lost or unpersisted
+permit stops before the helper call. The helper protocol version 5 requires the same confirmation
+fields on every catalogue request, recomputes the binding, re-checks the expiry before the host
+call, and persists each consumed confirmation id in a root-owned marker directory that survives
+restart, concurrency and journal rotation. Helper accepted/result/denial records carry the
+confirmation id, attempt, sub-operation and binding digest so they join the Control Plane's
+`task.write_confirmed` audit. Package and compose writes are refused by the server effect boundary
+before any batch/container call, and an in-process executor without the gate fails closed.
+`-task-polling` remains off by default and production rollout is not enabled by this evidence.
 
 ## What this Issue does not own
 

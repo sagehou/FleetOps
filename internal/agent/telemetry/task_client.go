@@ -22,6 +22,7 @@ const (
 	pathTaskClaim    = "/api/v1/agent/tasks/claim"
 	pathTaskProgress = "/api/v1/agent/tasks/%s/progress"
 	pathTaskResult   = "/api/v1/agent/tasks/%s/result"
+	pathTaskConfirm  = "/api/v1/agent/tasks/%s/steps/%s/confirm"
 )
 
 // Task delivery errors. They mirror the telemetry taxonomy so a caller can make one decision about
@@ -33,6 +34,8 @@ var (
 	// ErrTaskUnknownOutcome signals a progress or result report against an unknown outcome that must be
 	// reconciled instead.
 	ErrTaskUnknownOutcome = errors.New("the task outcome is unknown and requires reconciliation")
+	// ErrTaskConfirmationRefused reports that the Control Plane refused a single-use write permit.
+	ErrTaskConfirmationRefused = errors.New("the Control Plane refused the write confirmation")
 )
 
 // TaskClaimRequest is one polling attempt from the Agent.
@@ -118,6 +121,38 @@ func (c *HTTPClient) ReportTaskProgress(ctx context.Context, taskID string, repo
 		return task, classifyTaskError(err)
 	}
 	return task, nil
+}
+
+// ConfirmTaskStep requests the short-lived single-use permit for one fixed host write.
+//
+// Every refusal is fail-closed: an authorization or lease refusal also wraps ErrTaskLeaseLost,
+// and any other 4xx refusal wraps ErrTaskConfirmationRefused so the caller records a refused
+// local write and makes zero helper calls.
+func (c *HTTPClient) ConfirmTaskStep(ctx context.Context, taskID, stepID string, request generated.TaskStepConfirmationRequest) (generated.TaskStepConfirmation, error) {
+	var confirmation generated.TaskStepConfirmation
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(stepID) == "" {
+		return confirmation, fmt.Errorf("%w: task id and step id are required", ErrPermanent)
+	}
+	path := fmt.Sprintf(pathTaskConfirm, url.PathEscape(taskID), url.PathEscape(stepID))
+	if err := c.post(ctx, path, request, &confirmation); err != nil {
+		var statusErr *statusError
+		status := 0
+		if errors.As(err, &statusErr) {
+			status = statusErr.status
+		}
+		code := taskProblemCode(err)
+		switch {
+		case code == "permission_denied" || code == "state_transition_rejected" ||
+			status == http.StatusUnauthorized || status == http.StatusForbidden:
+			return confirmation, fmt.Errorf("%w: %w", ErrTaskLeaseLost,
+				fmt.Errorf("%w: %w", ErrTaskConfirmationRefused, err))
+		case status >= 400 && status < 500:
+			return confirmation, fmt.Errorf("%w: %w", ErrTaskConfirmationRefused, err)
+		default:
+			return confirmation, err
+		}
+	}
+	return confirmation, nil
 }
 
 // ReportTaskResult sends one result report.
@@ -214,6 +249,7 @@ type TaskClient interface {
 	ClaimTask(ctx context.Context, request TaskClaimRequest) (TaskClaimResponse, error)
 	ReportTaskProgress(ctx context.Context, taskID string, report generated.TaskProgressReport) (generated.Task, error)
 	ReportTaskResult(ctx context.Context, taskID string, report generated.TaskResultReport) (generated.Task, error)
+	ConfirmTaskStep(ctx context.Context, taskID, stepID string, request generated.TaskStepConfirmationRequest) (generated.TaskStepConfirmation, error)
 }
 
 var _ TaskClient = (*HTTPClient)(nil)

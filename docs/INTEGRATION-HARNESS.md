@@ -259,7 +259,22 @@ After the explicit `systemd.unit.write` grant the runtime must claim, checkpoint
 restart the unit once through the helper and report a matching result. The helper
 audit records must carry the same request, step, plan fingerprint and binding.
 Restarting the runtime with a second approved task must execute that task once and
-leave the finished task and its helper records unchanged. No host command runs.
+leave the finished task and its helper records unchanged. The Control Plane permit
+row and `task.write_confirmed` audit, the Agent local write record and the helper
+accepted/result records must share one confirmation id. No host command runs.
+
+### Agent write confirmation (#291)
+
+`e2e/agent-write-confirmation` drives the real Control Plane, enrolled Agent key and
+restricted helper through the signed task loop. It requires one confirmed restart to
+execute once with matching Control Plane permit/audit, Agent `agent_task_write` state
+and helper accepted/result correlation. A mismatched confirmation response, a lost
+confirmation response and a grant revocation committed between progress and
+confirmation must each leave the helper with zero new calls and the Agent write
+record refused. After restarting both the helper and the Agent, an idle poll must not
+re-execute finished or revoked work, and a new approved task must execute once with a
+fresh confirmation id while the finished task's records and durable confirmation
+markers stay intact.
 
 ### Focused runs
 

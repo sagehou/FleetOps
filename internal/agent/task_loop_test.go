@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,6 +40,10 @@ type fakeTaskClient struct {
 	resultErr      error
 	progressErr    error
 	progressStatus generated.TaskStatus
+	confirmErr     error
+	confirmFunc    func(generated.TaskStepConfirmationRequest) (generated.TaskStepConfirmation, error)
+	confirmCalls   int
+	confirmations  []generated.TaskStepConfirmationRequest
 }
 
 // ClaimTask implements telemetry.TaskClient.
@@ -76,6 +81,39 @@ func (f *fakeTaskClient) ReportTaskResult(_ context.Context, taskID string, repo
 	defer f.mu.Unlock()
 	f.results = append(f.results, report)
 	return generated.Task{ID: generated.TaskID(taskID), Status: generated.TaskStatus(report.Result.Outcome)}, f.resultErr
+}
+
+// ConfirmTaskStep implements telemetry.TaskClient and returns a permit bound to the request.
+func (f *fakeTaskClient) ConfirmTaskStep(_ context.Context, taskID, stepID string, request generated.TaskStepConfirmationRequest) (generated.TaskStepConfirmation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.confirmCalls++
+	f.confirmations = append(f.confirmations, request)
+	if f.confirmErr != nil {
+		return generated.TaskStepConfirmation{}, f.confirmErr
+	}
+	if f.confirmFunc != nil {
+		return f.confirmFunc(request)
+	}
+	resources := make([]string, 0, len(request.ResourceIds))
+	for _, id := range request.ResourceIds {
+		resources = append(resources, string(id))
+	}
+	digest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: taskID, Attempt: request.Attempt, StepID: stepID, SubOperation: request.SubOperation,
+		AgentID: string(request.AgentID), Operation: request.Operation,
+		ParametersHash: request.ParametersHash, PlanFingerprint: request.PlanFingerprint,
+		PlanBindingDigest: request.PlanBindingDigest, ResourceIDs: resources,
+	})
+	if err != nil {
+		return generated.TaskStepConfirmation{}, err
+	}
+	return generated.TaskStepConfirmation{
+		ConfirmationID: "confirmation-" + fmt.Sprintf("%d", f.confirmCalls),
+		BindingDigest:  digest,
+		ExpiresAt:      time.Now().UTC().Add(time.Minute),
+		AuditID:        generated.AuditEventID("audit-" + fmt.Sprintf("%d", f.confirmCalls)),
+	}, nil
 }
 
 // resultReports returns a copy of the recorded result reports.

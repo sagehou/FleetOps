@@ -12,3 +12,8 @@ import (
 func (*Journal) reserveInvocation(string, time.Time, time.Time) error {
 	return protocol.ErrAuditUnavailable
 }
+
+// reserveConfirmation fails closed on platforms without the durable Linux replay boundary.
+func (*Journal) reserveConfirmation(string, string, time.Time, time.Time) error {
+	return protocol.ErrAuditUnavailable
+}

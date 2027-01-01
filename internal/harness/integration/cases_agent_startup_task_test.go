@@ -11,6 +11,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
+	"github.com/sagehou/FleetOps/internal/privileged/helper"
 	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
@@ -144,6 +145,28 @@ func TestAgentStartupSignedTask(t *testing.T) {
 		firstTask.Steps[0].ResultSummary["observed_state"] == "active",
 		"the executed task steps are %+v, want one succeeded step observing active", firstTask.Steps)
 	requireHelperRestart(c, unit.records(), firstTaskID, agentID, string(node.ID), firstFingerprint)
+	confirmationID := helperConfirmationID(c, unit.records(), firstTaskID)
+	_, err = waitForCount(ctx, probe, `SELECT COUNT(*) FROM task_step_confirmations
+		WHERE task_id = ? AND attempt = 1 AND step_id = ? AND confirmation_id = ?
+		  AND agent_id = ? AND operation = ? AND plan_fingerprint = ? AND sub_operation = 0`,
+		15*time.Second, firstTaskID, firstTask.Steps[0].StepID, confirmationID, agentID,
+		domain.OperationSystemdRestart, firstFingerprint)
+	c.Require(err == nil, "the Control Plane did not persist the matching write confirmation: %v", err)
+	_, err = waitForCount(ctx, probe, `SELECT COUNT(*) FROM audit_events
+		WHERE action = ? AND outcome = 'success' AND task_id = ? AND actor_id = ?
+		  AND json_extract(detail, '$.confirmation_id') = ?
+		  AND json_extract(detail, '$.attempt') = 1
+		  AND json_extract(detail, '$.step_id') = ?
+		  AND json_extract(detail, '$.binding_digest') = ?
+		  AND json_extract(detail, '$.resource_ids') IS NOT NULL`,
+		15*time.Second, domain.AuditActionTaskWriteConfirmed, firstTaskID, agentID, confirmationID,
+		firstTask.Steps[0].StepID, helperConfirmationBindingDigest(unit.records(), firstTaskID))
+	c.Require(err == nil, "the task.write_confirmed audit is missing or not correlated: %v", err)
+	_, err = waitForCount(ctx, agentProbe, `SELECT COUNT(*) FROM agent_task_write
+		WHERE task_id = ? AND attempt = 1 AND step_id = ? AND state = 'confirmed'
+		  AND confirmation_id = ? AND confirmation_audit_id IS NOT NULL`,
+		15*time.Second, firstTaskID, firstTask.Steps[0].StepID, confirmationID)
+	c.Require(err == nil, "the Agent did not persist the confirmed write record: %v", err)
 	c.Require(unit.restartCount() == 1, "helper restarts=%d, want 1", unit.restartCount())
 	requireTaskTransitions(ctx, c, topo, agentID, firstPlanID, firstTaskID)
 	c.Step("explicit systemd.unit.write let the running Agent claim, checkpoint, restart nginx.service once through the helper and report a matching result")
@@ -177,4 +200,14 @@ func TestAgentStartupSignedTask(t *testing.T) {
 	}
 	c.Step("restart built the signed transport again, executed the new approved task once and left the finished task and its helper records unchanged")
 	c.Pass()
+}
+
+// helperConfirmationBindingDigest returns the binding digest recorded for one task's permit.
+func helperConfirmationBindingDigest(records []helper.AuditRecord, taskID string) string {
+	for _, record := range records {
+		if record.TaskID == taskID && record.Phase == "accepted" {
+			return record.ConfirmationBindingDigest
+		}
+	}
+	return ""
 }

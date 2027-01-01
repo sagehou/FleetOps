@@ -228,15 +228,24 @@ both clock tolerances before accepting requests again. Use a reliable UTC
 clock. The in-memory test sink has no restart guarantee.
 
 This protects the same signed invocation. An Agent can sign another request
-with a fresh nonce. The separately approved short-lived, one-use Control
-Plane permission must also bind the logical operation before #169 can start
-production polling; until then `-task-polling` stays off by default and must
-not be enabled. The server now issues that permit through
-`POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm` and stores it in
-`task_step_confirmations`; requiring it in the Agent and persisting consumed
-confirmation ids in the helper remain open under #291. Revocation committed
-first must deny confirmation. An already issued permission has a bounded start
-window for one operation. An unknown outcome requires manual reconciliation.
+with a fresh nonce. Protocol version 5 additionally requires the short-lived
+single-use permit issued by the Control Plane through
+`POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm`; a version-4 or
+unbound request is refused. The request carries the confirmation id, binding
+digest, expiry, attempt, fixed sub-operation and complete resource set; the
+helper recomputes the canonical binding, checks the expiry before and after
+observation, and consumes the confirmation id in its own root-owned marker
+directory before the accepted audit. The marker survives restart, concurrency
+and journal rotation and is never pruned, so the same confirmation id cannot
+be reused even with a fresh nonce or expiry; reaching the directory bound fails
+closed. Accepted, result and refusal records carry the
+confirmation id and binding so they join the Control Plane's
+`task.write_confirmed` audit. The Agent persists the permit before calling the
+helper and refuses on a refused, expired, mismatched or lost response with zero
+helper calls. `-task-polling` stays off by default; production rollout remains
+a separate owner decision. Revocation committed first must deny confirmation.
+An already issued permission has a bounded start window for one operation. An
+unknown outcome requires manual reconciliation.
 
 ## Relationship to the Agent
 

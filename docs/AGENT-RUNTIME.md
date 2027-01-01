@@ -125,9 +125,11 @@ Inspect the periodic `Loops` snapshot for runs and failures. The startup detail 
 prove queue depth, authorization or host readiness for an individual operation.
 The standalone Agent builds the task client from the same stored enrollment identity and
 key it uses for telemetry only when `-task-polling` opts in (#169); an explicitly injected
-client keeps precedence and needs no flag. Keep `-task-polling` off in production until
-the per-write confirmation of #291 is deployed. A host without a qualifying executor
-stays at `disabled_no_executor` instead of claiming work.
+client keeps precedence and needs no flag. Keep `-task-polling` off by default; the
+per-write confirmation of #291 is enforced before every executor write and persisted in
+the local `agent_task_write` ledger, and the restricted helper protocol v5 consumes each
+confirmation id durably. A host without a qualifying executor stays at
+`disabled_no_executor` instead of claiming work.
 
 ### Task claim timeouts
 
