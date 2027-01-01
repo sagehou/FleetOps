@@ -284,7 +284,14 @@ func metricRollup(series string, kind generated.MetricKind, unit generated.Metri
 
 func runFleetopsctl(ctx context.Context, binary string, env []string, stdin string, args ...string) (int, string, string) {
 	command := exec.CommandContext(ctx, binary, args...)
-	command.Env = append(os.Environ(), env...)
+	baseEnv := make([]string, 0, len(os.Environ())+len(env))
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "FLEETOPS_") || strings.HasPrefix(entry, "LANG=") || strings.HasPrefix(entry, "LC_") {
+			continue
+		}
+		baseEnv = append(baseEnv, entry)
+	}
+	command.Env = append(append([]string{}, baseEnv...), env...)
 	if stdin != "" {
 		command.Stdin = strings.NewReader(stdin + "\n")
 	}

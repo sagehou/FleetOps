@@ -8,8 +8,9 @@ enforced; no new credential or access path is granted.
 
 At #137 (`a9c25fd`), the [route inventory](../../internal/controlplane/httpapi/testdata/route-gaps.txt)
 contained 35 conflicts between declared and accepted credentials and one missing
-MCP method. The matrix below covers those 36 rows. It excludes missing REST
-registrations and other undocumented adapters. The [contract test](../../internal/controlplane/httpapi/route_contract_test.go)
+MCP method. The matrix below covers those 36 rows plus the #216 node metrics
+operation added later. It excludes missing REST registrations and other
+undocumented adapters. The [contract test](../../internal/controlplane/httpapi/route_contract_test.go)
 compares the inventory with both the generated bundle and registered handlers.
 
 ## Decision
@@ -79,7 +80,7 @@ The CLI column describes attempted calls, not successful authentication.
 | DELETE /api/v1/nodes/{nodeId}/log-sources/{sourceId} | Write | - | nodes.write, source belongs to selected node |
 | POST /mcp | Call | MCP | per-method, tool, resource and subscription grants |
 | DELETE /mcp | Terminate | MCP | caller kind and ID match own compatibility session |
-| GET /api/v1/nodes/{nodeId}/metrics | Read | - | nodes.metrics.read, current node/group scope and bounded public cursor |
+| GET /api/v1/nodes/{nodeId}/metrics | Read | node metrics | nodes.metrics.read, current node/group scope and bounded public cursor |
 
 ## Identity lifecycle
 
@@ -141,20 +142,20 @@ or repeated IDs return 404, success returns 204. Keep legacy HTTP+SSE disabled.
 
 ## Alternatives and consequences
 
-The [CLI login probe](../../internal/cli/command/auth.go) attempts GET
-`/api/v1/profile` before storing a token. That operation lacks a registration
-in #137. The [node commands](../../internal/cli/command/nodes.go) use three
-[REST reads](../../internal/cli/apiclient/client.go) in the table. Public health
-checks do not prove login. Issue #216 published `GET /api/v1/nodes/{nodeId}/metrics`
-for the browser session cookie; #317 imports that cookie into the CLI through
-`fleetopsctl login` without a new credential type. The separate MCP CLI does not
-establish a human REST credential.
+The [CLI login](../../internal/cli/command/auth.go) verifies an imported browser
+session cookie with `GET /api/v1/auth/session` before storing it with the session
+CSRF token; it never stores an opaque Bearer token. The [node commands](../../internal/cli/command/nodes.go)
+use four [REST reads](../../internal/cli/apiclient/client.go) in the table, including
+`node metrics`. Public health checks do not prove login. Issue #216 published
+`GET /api/v1/nodes/{nodeId}/metrics` for the browser session cookie; #317 imports
+that cookie into the CLI through `fleetopsctl login` without a new credential type
+or endpoint. The separate MCP CLI does not establish a human REST credential.
 
 Keeping the global alternatives would continue advertising unusable access.
 Accepting arbitrary Bearer tokens or copying cookies into Authorization would
-bypass identity boundaries. A distinct human CLI flow needs a separate approved
-issuance and MFA design. The immediate trade-off is that scripted human reads
-remain blocked. No new token, endpoint or exception is defined here.
+bypass identity boundaries. Human CLI reads therefore require an existing browser
+session issued through the native MFA or OIDC login flow; no Agent/MCP token,
+separate CLI token or exception is defined here.
 
 ## Migration and acceptance
 

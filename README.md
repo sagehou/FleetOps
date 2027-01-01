@@ -138,7 +138,7 @@ docs/INTEGRATION-HARNESS.md  Integration harness contract (#53)
 Makefile                     Unified task entry point
 ```
 
-Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The CLI is documented in [docs/CLI.md](docs/CLI.md): commands, exit codes, credential handling and the `node metrics` contract gap. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
+Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The CLI is documented in [docs/CLI.md](docs/CLI.md): commands, exit codes, credential handling and the `node metrics` query. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
 
 ## Local development setup
 
@@ -218,10 +218,10 @@ Read the node with the CLI after providing a credential:
 ./bin/fleetopsctl --server http://127.0.0.1:8080 node get <node-id>
 ```
 
-`fleetopsctl login` currently verifies and stores a bearer token, but the Control Plane
-issues browser session cookies rather than CLI tokens. A CLI token exchange is still owned
-by #8/#13; until it lands, use the Web console or the REST API for reads. The limitation is
-also recorded in the acceptance report.
+`fleetopsctl login` imports an existing browser session cookie (from `FLEETOPS_SESSION` or
+stdin), verifies it with `GET /api/v1/auth/session`, and stores the cookie with its CSRF token
+in the private credential file. Human REST and CLI commands use that session cookie; the CLI
+never sends a Bearer token, and Agent/MCP credentials are not accepted for human reads.
 
 The `web` job publishes the production bundle as the `web-dist` artifact
 (`web/dist/`, same retention as the other artifacts), so a release package can ship the

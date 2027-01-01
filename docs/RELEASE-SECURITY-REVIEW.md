@@ -56,8 +56,7 @@ Healthchecks tokens are file-backed and never echoed.
   [BACKUP.md](BACKUP.md), [SECURITY-INVARIANTS.md](SECURITY-INVARIANTS.md) data rules 3–4.
 
 **Residual risk.** A secret that an operator places in a non-registered file or passes on a
-command line is outside the product's control. The CLI rejects tokens on the command line; the
-remaining risk is operator behaviour and is documented. Skills source verification refuses a
+command line is outside the product's control. The CLI rejects session cookies on the command line; the remaining risk is operator behaviour and is documented. Skills source verification refuses a
 hash mismatch and an untrusted source (`TestSkillSourceVerificationRefusesMismatchAndUntrustedSource`),
 and every install records who, which version, which source digest and the result
 (`TestSkillAuditRecordsWhoSkillVersionSourceHashResult`).
@@ -332,7 +331,7 @@ detectable once anchored.
 
 - Single Control Plane instance, no HA, no Kubernetes/PostgreSQL/Redis.
 - HTTP+SSE MCP transport unsupported.
-- CLI token exchange remains pending; browser session cookies are the current CLI limitation.
+- Human CLI reads import an existing browser session cookie through `fleetopsctl login`; there is no separate CLI token exchange.
 - Real external services and physical ARM/VPS observation are non-blocking supplementary checks.
 - Strict-redacted ZIPs are not encrypted at rest; deployment must provide disk encryption.
 - ClamAV is optional and operator-supplied; an unreachable configured scanner blocks export.

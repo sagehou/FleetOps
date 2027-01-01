@@ -15,7 +15,7 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl node get <nodeId>` | `GET /api/v1/nodes/{nodeId}` | `Node` |
 | `fleetopsctl node metrics <nodeId>` | `GET /api/v1/nodes/{nodeId}/metrics` | `NodeMetricList` (one page; `page_info` preserved) |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
-| `fleetopsctl login` | `GET /api/v1/profile` (verification only) | `Profile` |
+| `fleetopsctl login` | `GET /api/v1/auth/session` (session verification) | `AuthSession` |
 | `fleetopsctl logout` | — local credential removal | — |
 | `fleetopsctl status` | — reported local state | — |
 | `fleetopsctl mcp config ...` | — local MCP client configuration (#39), see [MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md) | — |
@@ -303,13 +303,10 @@ What runs today:
   with a piped credential, the argv refusal, stale-status reporting, update refusal over a hand
   edit, rollback and removal; the `mcpclient` job in `.github/workflows/ci.yml` runs them together
   with the generator and server-side tests.
-
-What does **not** run yet, and why:
-
-- **The real-Control-Plane CLI query is exercised by the integration suite.** Issue #317
-  imports an existing browser session cookie through `fleetopsctl login`; `e2e/node-metrics-query`
-  drives the real `fleetopsctl` binary against the temporary Control Plane through session login,
-  paginated JSON, human `page_info` output and `refresh_cursor` errors.
+- Real Control Plane: Issue #317 imports an existing browser session cookie through
+  `fleetopsctl login`; the integration case `e2e/node-metrics-query` drives the real
+  `fleetopsctl` binary against the temporary Control Plane through session login, paginated JSON,
+  human `page_info` output and `refresh_cursor` errors.
 
 All required verification runs in GitHub Actions; a local `go build`/`go vet` is convenience only,
 and tests and cross-builds are evidence that stays in CI.

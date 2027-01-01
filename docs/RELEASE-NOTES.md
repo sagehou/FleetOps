@@ -102,9 +102,9 @@ Rollback:
 - No arbitrary shell, unrestricted Docker socket, arbitrary file path or generic sudo passthrough.
 - HTTP+SSE MCP transport is intentionally unsupported; use the 2026-07-28 endpoint or the
   2025-11-25 Streamable HTTP compatibility profile.
-- The CLI login flow stores a bearer token, but the Control Plane issues browser session cookies
-  rather than CLI tokens; a CLI token exchange remains a later change. Use the Web console or the
-  REST API for reads until it lands.
+- Human CLI reads import an existing browser session cookie through `fleetopsctl login`
+  (`FLEETOPS_SESSION` or stdin); there is no separate CLI token exchange, and Agent/MCP
+  credentials are not accepted for human REST.
 - Real OIDC providers, Gotify, Healthchecks, S3/SSH storage, a real restic repository, a real VPS
   and physical ARM hardware are not part of the release gate. They are optional post-release
   observations; mocks, fakes and QEMU cover the protocol and architecture behaviour.
