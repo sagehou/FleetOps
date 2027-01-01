@@ -111,17 +111,19 @@ proof, duplicate delivery and post-rotation use of the old key. Verify rotation
 and refusal evidence using identifiers only. Never let a browser or service
 token stand in for either proof.
 
-**Call and Terminate.** POST declares only `sessionCookie`. DELETE is absent.
-The [transport](../../internal/controlplane/mcphttp/transport.go) checks Agent
-signature indications first, then Authorization, then the browser cookie.
-Failure of a selected mechanism does not fall through. Require one live identity
-per request. Use #8 for browser sessions, #9/#30 for signed requests and #37
-for scoped static or OAuth credentials. Enforce the issuing principal's current
-ceiling, target grants, credential lifetime and revocation independently of
-protocol sessions. Recheck on every call and subscription admission. Preserve
-Host, Origin, Fetch Metadata and body limits. The MCP cookie path does not call
-the REST mutation CSRF wrapper. Confirm browser request-forgery controls and
-MFA requirements separately before permitting any new mutation.
+**Call and Terminate.** POST and compatibility DELETE declare and accept
+`agentSignature`, `bearerAuth` and `sessionCookie`. The
+[transport](../../internal/controlplane/mcphttp/transport.go) counts the
+credential mechanisms present and rejects more than one before dispatch,
+including a valid cookie plus an invalid Authorization header. With exactly one
+mechanism, failure does not fall through. Require one live identity per request.
+Use #8 for browser sessions, #9/#30 for signed requests and #37 for scoped static
+or OAuth credentials. Enforce the issuing principal's current ceiling, target
+grants, credential lifetime and revocation independently of protocol sessions.
+Recheck on every call and subscription admission. Preserve Host, Origin, Fetch
+Metadata and body limits. The MCP cookie path does not call the REST mutation
+CSRF wrapper. Confirm browser request-forgery controls and MFA requirements
+separately before permitting any new mutation.
 
 Return 401 for invalid authentication and 403 for rejected origin. Preserve
 protocol-specific errors and audit the selected principal, method and outcome

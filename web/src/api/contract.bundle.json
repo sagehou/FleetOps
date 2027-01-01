@@ -6503,7 +6503,7 @@
             }
           },
           "401": {
-            "description": "The request is not authenticated.",
+            "description": "The request is not authenticated or presents mixed credentials.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6626,7 +6626,7 @@
             "description": "The caller's compatibility session was terminated."
           },
           "400": {
-            "description": "The compatibility session identifier is missing.",
+            "description": "The compatibility session identifier, protocol version or request metadata is missing or invalid.",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -503,8 +503,9 @@ func (h *Handler) writeProblem(w http.ResponseWriter, r *http.Request, requestID
 	h.cfg.Logger.Debug("mcp request rejected", "request_id", requestID, "status", reject.status, "code", reject.code)
 }
 
-// authenticate resolves the caller's principal from a signed Agent request or a session
-// cookie. Every request is authenticated; there is no anonymous discovery request.
+// authenticate resolves the caller's principal from exactly one of a signed Agent request,
+// a Bearer credential or a session cookie. Every request is authenticated; there is no
+// anonymous discovery request and mixed credentials are rejected before dispatch.
 func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (app.Actor, *rejection) {
 	agentID := strings.TrimSpace(r.Header.Get(identity.HeaderAgentID))
 	signaturePresent := hasAgentSignature(r)

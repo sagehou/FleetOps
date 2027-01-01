@@ -838,11 +838,11 @@ func TestNonBearerAuthorizationIsRejected(t *testing.T) {
 
 	handler, _ := newTestHandler(t, Config{})
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
-	request := withSession(jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+	request := jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
 		headerProtocolVersion: "2026-07-28",
 		headerMethod:          "tools/list",
 		"Authorization":       "Basic dXNlcjpwYXNz",
-	}))
+	})
 	recorder := perform(t, handler, request)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", recorder.Code)
