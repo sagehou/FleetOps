@@ -802,11 +802,14 @@ no authoritative effect manifest yet and are refused.
 
 The step is mapped to its resource target in the frozen plan's declaration order, never by the
 storage order of task steps, and the task targets and step set must equal the approved plan's.
-Before the writer opens, the frozen impact snapshot is checked for integrity and shape: any
+The frozen impact snapshot is checked for integrity and shape inside the writer transaction: any
 `IndirectlyAffected`, `BlockedRelationships`, depth limit, direct change outside the approved
-targets or path outside the targets refuses confirmation. Graph-sourced snapshots are re-verified
-against the current Resource Graph and a drifted digest refuses; caller-supplied or unknown
-provenance is refused. Exclusive empty provenance remains valid for hosts with no graph analysis.
+targets or path outside the targets refuses confirmation. Graph-sourced snapshots are re-run as
+the task creator's current scope inside that same transaction through the non-auditing task
+verifier, and a drifted digest or hidden scope refuses; caller-supplied or unknown provenance is
+refused. Exclusive empty provenance remains valid for hosts with no graph analysis. Re-running the
+analysis while the single SQLite writer lock is held removes the drift window and the non-auditing
+variant avoids both a denial-audit duplicate and a writer/reader self-lock.
 
 Inside one write transaction the server checks that the task is running, the current attempt holds
 a live lease, the caller is still that lease holder with fresh grants, both submitter and executor

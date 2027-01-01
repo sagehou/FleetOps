@@ -46,10 +46,9 @@ func (s *Service) ConfirmTaskStep(ctx context.Context, actor app.Actor, input ap
 	if err != nil {
 		return app.TaskStepConfirmation{}, err
 	}
-	// Graph impact is a read-side precondition. Verify it before opening the writer so a
-	// denial audit from the graph service cannot contend for the single SQLite writer.
-	if err := s.precheckConfirmationImpact(ctx, actor, input); err != nil {
-		return app.TaskStepConfirmation{}, mapStoreError(err)
+	if actor.Principal.Kind != contract.PrincipalKindAgent || !actor.GrantsResolved {
+		return app.TaskStepConfirmation{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the caller is not an enrolled Agent with resolved grants")
 	}
 	var result app.TaskStepConfirmation
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
@@ -207,6 +206,11 @@ func (s *Service) ConfirmTaskStep(ctx context.Context, actor app.Actor, input ap
 			return app.NewAuthError(app.AuthCodePreconditionFailed, "the approved target was tombstoned")
 		} else if !errors.Is(tombstoneErr, persistence.ErrNotFound) {
 			return tombstoneErr
+		}
+		// Graph impact is re-derived inside the writer transaction. The write lock prevents a
+		// concurrent graph change from committing between this check and the permit insert.
+		if err := s.verifyConfirmationGraphImpact(ctx, repos, task, plan); err != nil {
+			return err
 		}
 
 		existing, err := repos.Tasks().GetTaskStepConfirmation(ctx, input.TaskID, input.Attempt, input.StepID, input.SubOperation)
@@ -401,9 +405,11 @@ func validateConfirmationImpact(plan domain.Plan) error {
 	return nil
 }
 
-// verifyConfirmationGraphImpact re-runs the recorded graph analysis so a stale or drifted
-// graph snapshot rejects confirmation before a host write.
-func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, actor app.Actor, plan domain.Plan) error {
+// verifyConfirmationGraphImpact re-runs the recorded graph analysis as the task creator so the
+// snapshot stays reproducible and a stale graph rejects confirmation before a host write. The
+// analysis runs inside the caller's write transaction through the non-auditing task verifier.
+func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, repos persistence.Repositories,
+	task domain.Task, plan domain.Plan) error {
 	switch plan.ImpactProvenance.Source {
 	case domain.PlanImpactSourceEmpty:
 		return nil
@@ -412,11 +418,27 @@ func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, actor app.A
 			return app.NewAuthError(app.AuthCodePreconditionFailed,
 				"the impact analysis is unavailable; graph drift cannot be verified")
 		}
-		fresh, err := s.impact.VerifyImpactComplete(ctx, actor, app.ImpactRequest{
+		creator, err := currentPrincipal(ctx, repos, task.CreatedBy)
+		if err != nil {
+			return err
+		}
+		if creator.Principal.Kind != contract.PrincipalKindUser {
+			return app.NewAuthError(app.AuthCodePreconditionFailed,
+				"graph impact can only be verified for a user-created task")
+		}
+		request := app.ImpactRequest{
 			Targets: plan.ImpactProvenance.Seeds,
 			Depth:   plan.ImpactProvenance.Depth,
 			Types:   plan.ImpactProvenance.Types,
-		})
+		}
+		var fresh domain.ImpactSnapshot
+		if verifier, ok := s.impact.(interface {
+			VerifyImpactCompleteForTask(context.Context, app.Actor, app.ImpactRequest) (domain.ImpactSnapshot, error)
+		}); ok {
+			fresh, err = verifier.VerifyImpactCompleteForTask(ctx, creator, request)
+		} else {
+			fresh, err = s.impact.VerifyImpactComplete(ctx, creator, request)
+		}
 		if err != nil {
 			return err
 		}
@@ -429,48 +451,6 @@ func (s *Service) verifyConfirmationGraphImpact(ctx context.Context, actor app.A
 		return app.NewAuthError(app.AuthCodePreconditionFailed,
 			"the impact provenance cannot be verified for write confirmation")
 	}
-}
-
-// precheckConfirmationImpact performs the read-only impact verification before the write
-// transaction opens, so the single SQLite writer is not held while the graph service reads.
-func (s *Service) precheckConfirmationImpact(ctx context.Context, actor app.Actor, input app.TaskStepConfirmationRequest) error {
-	return s.readTx.ReadTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		task, err := repos.Tasks().GetTask(ctx, input.TaskID)
-		if err != nil {
-			return err
-		}
-		if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != actor.Principal.ID {
-			return app.NewAuthError(app.AuthCodePermissionDenied, "the task is not leased to this Agent")
-		}
-		if task.PlanID == nil || strings.TrimSpace(*task.PlanID) == "" {
-			return app.NewAuthError(app.AuthCodePreconditionFailed, "the task has no approved plan")
-		}
-		stored, err := repos.Tasks().GetStoredPlan(ctx, *task.PlanID)
-		if err != nil {
-			return err
-		}
-		plan, err := planFromStorage(stored)
-		if err != nil {
-			return err
-		}
-		if plan.Fingerprint != task.PlanFingerprint || plan.TaskType != task.Type ||
-			input.PlanFingerprint != task.PlanFingerprint {
-			return app.NewAuthError(app.AuthCodePlanFingerprintMismatch,
-				"the task does not match its approved plan fingerprint")
-		}
-		binding, err := domain.PlanBindingDigest(&plan)
-		if err != nil {
-			return fmt.Errorf("derive the plan binding: %w", err)
-		}
-		if input.PlanBindingDigest != binding {
-			return app.NewAuthError(app.AuthCodePlanFingerprintMismatch,
-				"the request does not match the approved plan binding")
-		}
-		if err := validateConfirmationImpact(plan); err != nil {
-			return err
-		}
-		return s.verifyConfirmationGraphImpact(ctx, actor, plan)
-	})
 }
 
 type writeConfirmationBinding struct {

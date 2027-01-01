@@ -373,7 +373,11 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestWriteConfirmationRefusesTargetMismatchAndGraphDrift \
 		TestWriteConfirmationMapsMultiStepTargetsInPlanOrder \
 		TestWriteConfirmationRejectsUnverifiableImpact \
-		TestConfirmTaskStepRouteIssuesSingleUsePermit; do \
+		TestConfirmTaskStepRouteIssuesSingleUsePermit \
+		TestWriteConfirmationConcurrentRequestsShareOnePermit \
+		TestWriteConfirmationVerifiesGraphImpactWithRealService \
+		TestWriteConfirmationRefusesKeyReuseWithDifferentContent \
+		TestWriteConfirmationPersistsCanonicalResourceSet; do \
 		grep -q -- "--- PASS: $$test" $(TASKS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

@@ -204,7 +204,7 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0041 | #259 binds pending MFA to the originating OIDC identity | #259 |
 | 0042 | #290 tracks scope and permission snapshot revisions | #290 |
 | 0043 | #291 stores immutable single-use task step write confirmations | #291 |
-| 0043+ | next feature Issue | append in a new directory |
+| 0044+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
 #39 appended 0037, #48 appended 0038, #38 appended 0039, #130 appended 0040, #259 appended 0041, #290 appended 0042 and #291 appended 0043. The global sequence is contiguous

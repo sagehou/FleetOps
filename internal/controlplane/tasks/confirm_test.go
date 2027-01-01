@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
+	"github.com/sagehou/FleetOps/internal/controlplane/resourcegraph"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -425,8 +428,12 @@ func (s *confirmImpactStub) AnalyzeImpact(context.Context, app.Actor, app.Impact
 	return app.ImpactAnalysis{Snapshot: s.snapshot}, s.err
 }
 
-func (s *confirmImpactStub) VerifyImpactComplete(context.Context, app.Actor, app.ImpactRequest) (domain.ImpactSnapshot, error) {
+func (s *confirmImpactStub) VerifyImpactComplete(_ context.Context, actor app.Actor, _ app.ImpactRequest) (domain.ImpactSnapshot, error) {
 	s.calls++
+	if actor.Principal.Kind != domain.PrincipalKindUser {
+		return domain.ImpactSnapshot{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the account cannot read the resource graph")
+	}
 	if s.err != nil {
 		return domain.ImpactSnapshot{}, s.err
 	}
@@ -656,4 +663,121 @@ func TestWriteConfirmationRejectsUnverifiableImpact(t *testing.T) {
 			t.Fatalf("confirm with matching graph impact: %v", err)
 		}
 	})
+}
+
+type countingDenials struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (d *countingDenials) RecordDenial(context.Context, app.Actor, []domain.ResourceScope, string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.count++
+	return nil
+}
+
+func (d *countingDenials) Count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.count
+}
+
+// wireRealConfirmationImpact swaps the harness engine onto the real Resource Graph service so the
+// graph-source path exercises the production human-only and visibility rules.
+func wireRealConfirmationImpact(t *testing.T, h *harness) (*resourcegraph.Service, *countingDenials) {
+	t.Helper()
+	denials := &countingDenials{}
+	graph, err := resourcegraph.New(resourcegraph.Config{
+		Store: h.store, Clock: h.clock, Denials: denials,
+	})
+	if err != nil {
+		t.Fatalf("build resource graph service: %v", err)
+	}
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: h.store, Clock: h.clock})
+	if err != nil {
+		t.Fatalf("build audit service for impact harness: %v", err)
+	}
+	engine, err := tasks.New(tasks.Config{
+		Store: h.store, AuditTx: auditService, Tx: h.store, ReadTx: h.store,
+		Clock: h.clock, Events: h.events, Impact: graph,
+	})
+	if err != nil {
+		t.Fatalf("build task engine with resource graph: %v", err)
+	}
+	h.engine = engine
+	return graph, denials
+}
+
+func TestWriteConfirmationVerifiesGraphImpactWithRealService(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	graph, denials := wireRealConfirmationImpact(t, h)
+	analysis, err := graph.AnalyzeImpact(ctx, operator(), app.ImpactRequest{
+		Targets: []domain.ResourceID{testSystemdResource}, Depth: domain.DefaultImpactDepth,
+	})
+	if err != nil {
+		t.Fatalf("analyze real graph impact: %v", err)
+	}
+	impact := analysis.Snapshot
+	insertConfirmationImpactPlan(t, h, impact, domain.PlanImpactProvenance{
+		Source: domain.PlanImpactSourceGraph, Seeds: []domain.ResourceID{testSystemdResource},
+		Depth: domain.DefaultImpactDepth, GraphVersion: domain.ImpactSnapshotDigest(impact),
+	})
+	task := h.submit(t, testPlanID)
+	actor := resolvedAgentActor(t, h)
+	claim, err := h.engine.ClaimTask(ctx, actor, systemdClaim())
+	if err != nil || claim.Task == nil || claim.Task.ID != task.ID {
+		t.Fatalf("claim graph impact task: %v (claim=%+v)", err, claim)
+	}
+	if _, err := h.engine.ReportTaskProgress(ctx, actor, app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: claim.Attempt, Progress: 10,
+	}); err != nil {
+		t.Fatalf("start graph impact task: %v", err)
+	}
+	request := app.TaskStepConfirmationRequest{
+		TaskID: task.ID, StepID: "restart", AgentID: testAgentID, Attempt: claim.Attempt,
+		Operation: domain.OperationSystemdRestart, ParametersHash: "sha256:params",
+		PlanFingerprint: claim.Task.PlanFingerprint, PlanBindingDigest: claim.Task.PlanBindingDigest,
+		SubOperation: 0, ResourceIDs: []domain.ResourceID{testSystemdResource},
+	}
+	if _, err := h.engine.ConfirmTaskStep(ctx, actor, request); err != nil {
+		t.Fatalf("confirm with real resource graph: %v", err)
+	}
+	if got := denials.Count(); got != 0 {
+		t.Fatalf("real graph verification recorded %d denial audits", got)
+	}
+}
+
+func TestWriteConfirmationConcurrentRequestsShareOnePermit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	request := seedConfirmableRunningTask(t, h)
+	actor := resolvedAgentActor(t, h)
+	const workers = 4
+	results := make([]app.TaskStepConfirmation, workers)
+	failures := make([]error, workers)
+	var wait sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wait.Add(1)
+		go func(index int) {
+			defer wait.Done()
+			results[index], failures[index] = h.engine.ConfirmTaskStep(ctx, actor, request)
+		}(i)
+	}
+	wait.Wait()
+	for i, err := range failures {
+		if err != nil {
+			t.Fatalf("concurrent confirmation %d: %v", i, err)
+		}
+		if results[i] != results[0] || results[i].ConfirmationID == "" {
+			t.Fatalf("concurrent confirmation %d = %+v, want %+v", i, results[i], results[0])
+		}
+	}
+	events := writeConfirmationEvents(t, h.auditEvents(t, request.TaskID))
+	if len(events) != 1 {
+		t.Fatalf("concurrent write confirmation audits = %d, want 1", len(events))
+	}
 }
