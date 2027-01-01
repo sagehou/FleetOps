@@ -40,7 +40,7 @@ var commandTable = []commandEntry{
 	{Usage: "health [live|ready]", Description: "report Control Plane health (default: ready)"},
 	{Usage: "nodes list [--limit N] [--status S] [--search Q]", Description: "list nodes visible to this account"},
 	{Usage: "node get <nodeId>", Description: "read one node"},
-	{Usage: "node metrics <nodeId>", Description: "read metric history for one node (contract gap; see docs/CLI.md)"},
+	{Usage: "node metrics <nodeId>", Description: "read one page of stored metric rollups for one node"},
 	{Usage: "collection-policy get <nodeId>", Description: "read the effective collection policy of one node"},
 	{Usage: "mcp config generate --profile P --alias A --endpoint URL --contract-version V", Description: "print a paste-ready MCP client entry without writing anything"},
 	{Usage: "mcp config install --profile P --alias A --endpoint URL --contract-version V", Description: "install the entry, preserving other MCP servers and backing up first"},

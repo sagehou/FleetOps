@@ -13,7 +13,7 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl health [live\|ready]` | `GET /api/v1/health/{live,ready}` | `HealthReport` |
 | `fleetopsctl nodes list` | `GET /api/v1/nodes` | `NodeList` |
 | `fleetopsctl node get <nodeId>` | `GET /api/v1/nodes/{nodeId}` | `Node` |
-| `fleetopsctl node metrics <nodeId>` | none yet — see [Contract gap](#contract-gap-node-metrics) | — |
+| `fleetopsctl node metrics <nodeId>` | read one page of stored metric rollups; see [Node metrics](#node-metrics) | `--from`, `--to`, `--series`, `--labels`, `--limit`, `--order`, `--cursor` |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
 | `fleetopsctl login` | `GET /api/v1/profile` (verification only) | `Profile` |
 | `fleetopsctl logout` | — local credential removal | — |
@@ -229,41 +229,24 @@ Bearer and mixed Authorization headers are refused. The separate human CLI crede
 MFA, storage, renewal, scope reduction and revocation flow remains unavailable until #8/#13
 define it; the CLI's stored opaque credential is not a substitute for that contract.
 
-## Contract gap: node metrics
+## Node metrics
 
-Issue #13 lists `node metrics` among the first commands. **API v1 publishes no metric read
-endpoint.** The only metrics path in Issue #3's contract is the Agent-side upload at
-`/api/v1/agent/metrics/batches`; there is no node-scoped query.
+`fleetopsctl node metrics <nodeId>` reads one page from the human REST operation
+`GET /api/v1/nodes/{nodeId}/metrics` (Issue #216). It requires a human session with
+`nodes.metrics.read` and current node scope; Agent and MCP credentials are not accepted.
 
-Per `AGENTS.md`, a missing interface is a contract change, not something to invent in a client. The
-command therefore exists and is wired end to end, but it reports the gap:
+The query supports `--from` and `--to` (UTC RFC 3339 bounds on `window_end`, maximum span 24
+hours; omitted endpoints use the server's latest-hour default), `--series` (exact series key),
+`--labels` (one JSON object mapping label names to string values; `{}` matches only unlabelled
+rows), `--limit` (1–200, default 50), `--order` (`asc`/`desc`, default `desc`) and `--cursor` (the
+opaque `next_cursor` from the previous page). The server binds the cursor to the caller, node,
+filters, order and first resolved interval; an invalid or expired cursor returns
+`422 validation_failed` with recovery `refresh_cursor`.
 
-- it returns the contract's own `not_found` code and exit code `6`, which is exactly what a request
-  to an unpublished endpoint returns;
-- it performs **no HTTP request**, so it cannot silently look like "this node has no metrics";
-- the message names the proposed operation and the Issues that own it.
-
-**Proposed contract shape** (for #3 to accept or amend — the CLI makes no decision here):
-
-```
-GET /api/v1/nodes/{nodeId}/metrics?from=&to=&series=&limit=&cursor=
-  200 -> { "items": [MetricBatchItem], "page_info": PageInfo }
-```
-
-`MetricBatchItem` already exists in `telemetry.yaml`, including `labels`, `window_start`,
-`window_end`, `sample_count`, `min`/`max`/`avg`, `delta`/`rate_per_second` and
-`state_value`/`transitions`, so the response needs no new schema — only the path, the filters and
-the authorization rule. A rollup's identity is `(node, series_key, labels, window_end)`; the
-proposed query should expose `labels` as an exact dimension filter rather than folding two
-dimensions of one series into one result.
-
-**Owners:** [#3](https://github.com/sagehou/FleetOps/issues/3) defines the operation;
-[#32](https://github.com/sagehou/FleetOps/issues/32) owns the aggregation and downsampling semantics
-the query would expose. When either lands the endpoint, `apiclient.MetricsReader` gets a request
-implementation and `cmdNodeMetrics` starts returning rows; nothing else changes.
-
-That seam returns generated DTOs and takes no path or method argument, so it can never become a
-generic HTTP forwarder that bypasses the published contract.
+The command sends exactly one request and prints one page. JSON output is the generated
+`NodeMetricList` document with `items` and `page_info` (including `next_cursor`); human output
+prints the same rollup rows and a `page_info` line. It never follows cursors automatically and
+never drops continuation metadata.
 
 ## Internationalization
 

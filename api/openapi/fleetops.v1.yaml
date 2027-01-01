@@ -4217,6 +4217,76 @@ paths:
               schema:
                 $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
 
+  /api/v1/nodes/{nodeId}/metrics:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: listNodeMetrics
+      tags: [telemetry]
+      summary: Query stored metric rollups for one node
+      description: |
+        Returns one cursor-paginated page of stored metric rollups for one node. Only a human
+        browser session with `nodes.metrics.read` and current node scope may call it; Agent and
+        MCP credentials are refused. `from` and `to` are UTC Timestamp values matched as a
+        closed interval on `window_end`, at most 24 hours wide; omitted endpoints default to
+        the latest hour. `labels` is one URL-encoded JSON object mapping names to string values:
+        omitted matches every dimension and `{}` matches only unlabelled rows. The public
+        cursor is an opaque server-side handle bound to the caller, node, filters, order and
+        first resolved interval; unknown, expired, tampered, cross-query or restart-invalid
+        cursors return `422 validation_failed` with `recovery: refresh_cursor`.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/Timestamp'
+        - name: to
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/Timestamp'
+        - name: series
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: labels
+          in: query
+          required: false
+          description: URL-encoded JSON object of exact string label dimensions.
+          schema:
+            type: string
+            maxLength: 4096
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/SortOrder'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of stored metric rollups.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/NodeMetricList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/nodes/{nodeId}/logs/query:
     parameters:
       - name: nodeId

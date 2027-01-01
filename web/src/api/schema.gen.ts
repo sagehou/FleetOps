@@ -2094,6 +2094,14 @@ export interface NodeList {
 }
 
 /**
+ * Cursor-paginated stored metric rollups for one node.
+ */
+export interface NodeMetricList {
+  items: MetricBatchItem[];
+  page_info: PageInfo;
+}
+
+/**
  * Node lifecycle. Only the transitions declared in `x-fleetops-state-machine` are
  * accepted; every other assignment is rejected with `state_transition_rejected`.
  * `retired` is a tombstone: the Node UUID is never reused and old URIs do not redirect.
@@ -3855,6 +3863,7 @@ export type ApiOperationId =
   | "listNodeDrift"
   | "listNodeGroups"
   | "listNodeLogSources"
+  | "listNodeMetrics"
   | "listNodes"
   | "listOidcProviders"
   | "listSkills"
@@ -3983,6 +3992,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listNodeDrift", method: "GET", path: "/api/v1/nodes/{nodeId}/drift", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodeLogSources", method: "GET", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
+  { operationId: "listNodeMetrics", method: "GET", path: "/api/v1/nodes/{nodeId}/metrics", tag: "telemetry", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "listSkills", method: "GET", path: "/api/v1/skills", tag: "skills", deprecated: false },

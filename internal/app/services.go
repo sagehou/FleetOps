@@ -368,10 +368,16 @@ type TelemetryService interface {
 	SubmitInventory(ctx context.Context, actor Actor, report domain.InventoryReport) (domain.InventoryAck, error)
 	ListEvents(ctx context.Context, actor Actor, filter EventFilter, page PageRequest) (ListResult[domain.Event], error)
 	// ListMetricAggregates reads one node's stored rollups by
-	// (node, series_key, labels, window_end). It is the authorized read path for aggregated
-	// dimensions; API v1 still publishes no metrics query route, so no adapter invents one.
-	// The labels filter is nil for any dimension set and non-nil for an exact label map.
+	// (node, series_key, labels, window_end). It is the internal authorized read path for
+	// aggregated dimensions; the public human REST route calls ListNodeMetrics instead so it
+	// never exposes the internal keyset cursor. The labels filter is nil for any dimension set
+	// and non-nil for an exact label map.
 	ListMetricAggregates(ctx context.Context, actor Actor, filter MetricAggregateFilter, page PageRequest) (ListResult[domain.MetricAggregate], error)
+	// ListNodeMetrics is the public human-only metrics query path. It resolves the first
+	// request's closed UTC window (default latest hour), binds a bounded ephemeral cursor
+	// handle to the caller, node, filters, order and resolved interval, and never exposes
+	// the internal keyset cursor. Agent and MCP credentials are refused.
+	ListNodeMetrics(ctx context.Context, actor Actor, filter MetricAggregateFilter, page PageRequest) (ListResult[domain.MetricAggregate], error)
 	// ListResources reads back the current resource inventory an Agent reported.
 	//
 	// It is the authorized read half of discovery: REST, MCP and the CLI call this one method,

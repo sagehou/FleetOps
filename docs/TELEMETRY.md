@@ -172,7 +172,9 @@ Detection is local, rolling and dimensioned by series plus labels:
   `metric_aggregates`; migration `adaptive/0036` adds the `labels` JSON column to the primary
   key and the `(node_id, series_key, labels, window_end)` read index. `Service.ListMetricAggregates`
   is the authorized human read path keyed by `(node, series_key, labels, window_end)` with
-  `nodes.metrics.read` and node scope; API v1 still publishes no metrics query route, so no
+  `nodes.metrics.read` and node scope; the public human REST operation
+  `GET /api/v1/nodes/{nodeId}/metrics` (Issue #216) calls `ListNodeMetrics` with opaque
+  server-side cursor handles, so no
   adapter invents one. Within a node the internal read orders by series, canonical
   labels, window end, batch ID and window start. The last key separates windows
   ending together in one batch. Each page applies the current node grant. The
@@ -404,3 +406,25 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 | Policy-derived expiry and joint threshold | `TestBaselineExpiryIsDerivedFromPolicy`, `TestJointWarningThresholdIsPolicyDriven` |
 | Per-category Control Plane retention | `TestRetentionCategoriesExpireIndependently` |
 | The liveness sweep has an owned, stoppable lifecycle | `TestSweeperRunsOnStartAndStopsCleanly`, `TestSweeperRejectsASecondStart`, `TestSweeperKeepsRunningAfterAFailedSweep` |
+
+## Node metrics query (#216)
+
+`GET /api/v1/nodes/{nodeId}/metrics` is the human REST read path for stored rollups. It accepts
+only the browser session cookie (Agent, MCP and mixed credentials are refused), requires
+`nodes.metrics.read` and current node scope on every page, and returns
+`{items: [MetricBatchItem], page_info: PageInfo}`. `from`/`to` are UTC Timestamp values matched
+as a closed interval on `window_end`, at most 24 hours wide; both omitted use the latest hour,
+and one explicit endpoint fills the other by one hour. `series` is an exact match, `labels` is
+one URL-encoded JSON object of string values (`{}` matches only unlabelled rows, omitted matches
+every dimension), and duplicate query parameters, duplicate label keys, non-string label values
+and unknown parameters are rejected with `422 validation_failed`. `limit` is 1–200 (default 50)
+and `order` is `asc`/`desc` (default `desc`).
+
+The public cursor is an opaque ephemeral handle (`mc_…`) stored in a bounded in-memory table
+(1024 entries, 5-minute TTL) bound to the caller, node, series, exact labels, order and the first
+resolved interval. Unknown, expired, tampered, cross-query, cross-user and post-restart handles
+return `422 validation_failed` with `recovery: refresh_cursor`; the internal keyset cursor that
+contains labels and batch IDs is never returned or logged. A permission or scope revocation is
+rechecked on every continuation and fails with `403 permission_denied`. The CLI `node metrics`
+command sends one page and preserves `page_info`/`next_cursor` in JSON output; it never follows
+cursors automatically.

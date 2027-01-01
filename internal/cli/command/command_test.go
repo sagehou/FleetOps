@@ -396,44 +396,45 @@ func TestCollectionPolicyHumanOutputShowsResolvedSource(t *testing.T) {
 	}
 }
 
-// --- node metrics (contract gap) --------------------------------------------
+// --- node metrics ------------------------------------------------------------
 
-func TestNodeMetricsReportsContractGapWithoutRequest(t *testing.T) {
+func TestNodeMetricsRequestsOnePageAndPreservesPageInfo(t *testing.T) {
 	t.Parallel()
 
+	var gotPath, gotQuery string
 	requests := 0
-	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		w.WriteHeader(http.StatusNotFound)
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[],"page_info":{"has_more":true,"limit":2,"next_cursor":"mc_next"}}`))
 	})
 	h := newHarness(t, handler).withCredential()
 
-	code := h.run(h.defaultArgs("node", "metrics", "11111111-1111-1111-1111-111111111111", "--output", "json")...)
-	if code != output.ExitNotFound {
-		t.Fatalf("exit code = %d, want %d", code, output.ExitNotFound)
+	code := h.run(h.defaultArgs("node", "metrics",
+		"--from", "2026-01-02T11:00:00Z", "--to", "2026-01-02T12:00:00Z",
+		"--series", "system.cpu.usage_percent", "--labels", `{"interface":"eth0"}`,
+		"--limit", "2", "--order", "desc", "--cursor", "mc_prev", "--output", "json",
+		"11111111-1111-1111-1111-111111111111")...)
+	if code != output.ExitOK {
+		t.Fatalf("exit code = %d, want %d; stdout=%s stderr=%s", code, output.ExitOK, h.stdout.String(), h.stderr.String())
 	}
-	if requests != 0 {
-		t.Errorf("%d requests were sent for an endpoint the contract does not publish", requests)
+	if requests != 1 || gotPath != "/api/v1/nodes/11111111-1111-1111-1111-111111111111/metrics" ||
+		!strings.Contains(gotQuery, "from=2026-01-02T11%3A00%3A00Z") ||
+		!strings.Contains(gotQuery, "series=system.cpu.usage_percent") ||
+		!strings.Contains(gotQuery, "labels=%7B%22interface%22%3A%22eth0%22%7D") ||
+		!strings.Contains(gotQuery, "limit=2") || !strings.Contains(gotQuery, "order=desc") ||
+		!strings.Contains(gotQuery, "cursor=mc_prev") {
+		t.Fatalf("requests=%d path=%q query=%q", requests, gotPath, gotQuery)
 	}
-
-	var document struct {
-		Error struct {
-			Code   string `json:"code"`
-			Detail string `json:"detail"`
-		} `json:"error"`
-		ExitCode int `json:"exit_code"`
+	var page generated.NodeMetricList
+	if err := json.Unmarshal(h.stdout.Bytes(), &page); err != nil {
+		t.Fatalf("output is not a NodeMetricList: %v", err)
 	}
-	if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
-		t.Fatalf("output is not JSON: %v", err)
-	}
-	if document.Error.Code != "not_found" {
-		t.Errorf("code = %q, want the contract's not_found", document.Error.Code)
-	}
-	if document.ExitCode != output.ExitNotFound {
-		t.Errorf("exit_code = %d", document.ExitCode)
-	}
-	if !strings.Contains(document.Error.Detail, "#3") || !strings.Contains(document.Error.Detail, "#32") {
-		t.Errorf("detail %q must name the owning Issues", document.Error.Detail)
+	if page.Items == nil || !page.PageInfo.HasMore || page.PageInfo.NextCursor == nil ||
+		*page.PageInfo.NextCursor != "mc_next" || page.PageInfo.Limit != 2 {
+		t.Fatalf("output lost page_info: %+v", page)
 	}
 }
 

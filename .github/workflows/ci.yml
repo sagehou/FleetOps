@@ -900,6 +900,14 @@ jobs:
             TestExportTaskFallsBackToTheExportJob
             TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller
             TestMigrationHistoryIsContiguousThrough0038
+            TestListNodeMetricsPagesAndBindsCursor
+            TestListNodeMetricsWindowDefaultsAndBounds
+            TestListNodeMetricsRestartInvalidatesPublicCursor
+            TestListNodeMetricsGroupScopeAndEmptyVisibility
+            TestMetricCursorStoreIsBoundedAndExpires
+            TestNodeMetricsRouteParsesQueryAndMapsResponse
+            TestNodeMetricsRouteRejectsInvalidQueryWithoutServiceCall
+            TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage
           )
           log=dist/mcpexport/test.log
           missing=0
