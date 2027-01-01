@@ -838,11 +838,11 @@ func TestNonBearerAuthorizationIsRejected(t *testing.T) {
 
 	handler, _ := newTestHandler(t, Config{})
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
-	request := withSession(jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+	request := jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
 		headerProtocolVersion: "2026-07-28",
 		headerMethod:          "tools/list",
 		"Authorization":       "Basic dXNlcjpwYXNz",
-	}))
+	})
 	recorder := perform(t, handler, request)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", recorder.Code)
@@ -891,5 +891,47 @@ func TestCompatibilityTransportRateLimitIsEnforced(t *testing.T) {
 	}
 	if len(core.calls) != 0 {
 		t.Fatalf("a rate-limited compatibility request reached the core (%d calls)", len(core.calls))
+	}
+}
+
+// TestMixedCredentialsAreRejected proves two credential mechanisms are refused before dispatch.
+func TestMixedCredentialsAreRejected(t *testing.T) {
+	t.Parallel()
+	bearer := &stubBearer{token: "fms_mixed", actor: agentActor()}
+	handler, core := newTestHandler(t, Config{Sessions: &stubSessions{user: ownerUser(), origin: "http://127.0.0.1:8080"}, BearerAuth: bearer, AgentAuth: &stubAgents{actor: agentActor()}})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	cases := []struct {
+		name    string
+		headers map[string]string
+		cookie  bool
+	}{
+		{"cookie and bearer", map[string]string{"Authorization": "Bearer fms_mixed"}, true},
+		{"cookie and invalid bearer", map[string]string{"Authorization": "Basic invalid"}, true},
+		{"cookie and agent signature", map[string]string{"X-FleetOps-Agent-Id": "agent-1"}, true},
+		{"bearer and agent signature", map[string]string{"Authorization": "Bearer fms_mixed", "X-FleetOps-Agent-Id": "agent-1"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+				headerProtocolVersion: "2026-07-28",
+				headerMethod:          "tools/list",
+			})
+			for key, value := range tc.headers {
+				request.Header.Set(key, value)
+			}
+			if tc.cookie {
+				request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
+			}
+			recorder := perform(t, handler, request)
+			if recorder.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401 (body: %s)", recorder.Code, recorder.Body.String())
+			}
+			if problem := decodeProblem(t, recorder); string(problem.Code) != codeUnauthenticated {
+				t.Fatalf("problem code = %q, want %q", problem.Code, codeUnauthenticated)
+			}
+		})
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("core received %d calls after mixed credential rejection", len(core.calls))
 	}
 }

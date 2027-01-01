@@ -3888,6 +3888,7 @@ export type ApiOperationId =
   | "submitInventory"
   | "submitMetricBatch"
   | "submitTask"
+  | "terminateMcpTransport"
   | "testOidcProvider"
   | "transitionDiscovery"
   | "transitionNode"
@@ -4015,6 +4016,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "submitInventory", method: "POST", path: "/api/v1/agent/inventory", tag: "agents", deprecated: false },
   { operationId: "submitMetricBatch", method: "POST", path: "/api/v1/agent/metrics/batches", tag: "telemetry", deprecated: false },
   { operationId: "submitTask", method: "POST", path: "/api/v1/tasks", tag: "operations", deprecated: false },
+  { operationId: "terminateMcpTransport", method: "DELETE", path: "/mcp", tag: "mcp", deprecated: false },
   { operationId: "testOidcProvider", method: "POST", path: "/api/v1/oidc-providers/{providerId}/test", tag: "oidc-providers", deprecated: false },
   { operationId: "transitionDiscovery", method: "POST", path: "/api/v1/nodes/{nodeId}/discovery/{project}/transitions", tag: "nodes", deprecated: false },
   { operationId: "transitionNode", method: "POST", path: "/api/v1/nodes/{nodeId}/transitions", tag: "nodes", deprecated: false },

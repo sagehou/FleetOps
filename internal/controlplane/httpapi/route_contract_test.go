@@ -279,9 +279,13 @@ func checkRouteDenial(t *testing.T, server *Server, auth *contractAuth, key, gua
 			string(problemBody.Code) != code || problemBody.Type != "/problems/"+code || problemBody.Title == "" {
 			t.Errorf("%s (%s): want 401 Problem %s with request ID, got %d %s", key, probe, code, w.Code, problemBody.Code)
 		}
+		wantSignatures := 0
+		if guard == "agentSignature" && probe == "absent" {
+			wantSignatures = 1
+		}
 		if auth.sessions > 1 || auth.signatures > 1 ||
 			(auth.sessions == 1) != (probe == "cookie" && guard == "sessionCookie") ||
-			(auth.signatures == 1) != (guard == "agentSignature") {
+			auth.signatures != wantSignatures {
 			t.Errorf("%s (%s): session calls %d, signature calls %d", key, probe, auth.sessions, auth.signatures)
 		}
 	}
@@ -513,5 +517,25 @@ func TestRouteContractDetectsDrift(t *testing.T) {
 				t.Fatalf("want %d violations, got %v", tc.want, violations)
 			}
 		})
+	}
+}
+
+func TestAgentRouteRejectsMixedCredentials(t *testing.T) {
+	auth := &contractAuth{}
+	server := contractServer(t, &contractMux{ServeMux: http.NewServeMux()}, auth)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/00000000-0000-0000-0000-000000000001/rotate-credential", strings.NewReader("{}"))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Request-Id", "mixed-agent")
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "synthetic"})
+	request.Header.Set("Authorization", "Bearer synthetic")
+	request.Header.Set(identity.HeaderAgentID, "synthetic")
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+	var problemBody generated.Problem
+	if err := json.Unmarshal(recorder.Body.Bytes(), &problemBody); err != nil ||
+		recorder.Code != http.StatusUnauthorized || problemBody.Code != app.AuthCodeUnauthenticated ||
+		problemBody.RequestID != "mixed-agent" || auth.signatures != 0 || auth.sessions != 0 || auth.bearers != 0 {
+		t.Fatalf("mixed Agent request: status=%d body=%s signatures=%d sessions=%d bearers=%d",
+			recorder.Code, recorder.Body.String(), auth.signatures, auth.sessions, auth.bearers)
 	}
 }

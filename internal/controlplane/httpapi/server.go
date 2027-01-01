@@ -416,6 +416,10 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, app
 			problem(w, r, err)
 			return
 		}
+		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+			problem(w, r, app.SessionExpired("Bearer credentials are not accepted on this endpoint; use the browser session cookie"))
+			return
+		}
 		actx, err := s.authenticate(r)
 		if err != nil {
 			s.clearCookie(w, sessionCookieName, "/")

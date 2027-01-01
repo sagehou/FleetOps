@@ -1,32 +1,36 @@
 # ADR-0012 Request identities for REST, Agent rotation and MCP
 
-**Proposed for #142. No approval or runtime change.** Reviewers are #3, #8, #9,
-#13, #30, #31, #34 and #37. The decision record belongs in #142. Keep the
-existing refusal paths until the relevant owners approve each group.
+**Accepted for #142.** Reviewers: #3, #8, #9, #13, #30, #31, #34 and #37.
+The three decisions below narrow declarations to the guards that are actually
+enforced; no new credential or access path is granted.
 
 ## Context
 
 At #137 (`a9c25fd`), the [route inventory](../../internal/controlplane/httpapi/testdata/route-gaps.txt)
-contains 35 conflicts between declared and accepted credentials and one missing
+contained 35 conflicts between declared and accepted credentials and one missing
 MCP method. The matrix below covers those 36 rows. It excludes missing REST
 registrations and other undocumented adapters. The [contract test](../../internal/controlplane/httpapi/route_contract_test.go)
 compares the inventory with both the generated bundle and registered handlers.
 
-## Decision requested
+## Decision
 
-1. **#3, #8, #13, #31** — Specify the browser cookie explicitly for the 33
-   existing human operations. Decide how a CLI operator proves identity and MFA
-   for the three reads marked below and the separate login probe. Until issuance,
-   client binding, storage, renewal, scope reduction and revocation are specified,
-   keep CLI access unavailable. No MCP credential grants human REST access.
-2. **#3, #9, #30** — Declare only Agent request signatures for rotation and retain
-   the separate old-key possession check. Confirm the replay and replacement
-   boundaries in #9 and #30 before changing generated clients.
-3. **#3, #34, #37** — Describe all three enabled authentication mechanisms for
-   MCP POST and compatibility DELETE. Decide whether to reject mixed credentials
-   before dispatch. The proposal is to reject ambiguity on all three surfaces,
-   including a valid cookie plus an invalid Authorization header. This changes
-   precedence behavior and needs an explicit compatibility decision.
+1. **Human REST (#3, #8, #13, #31).** The 33 existing human operations accept
+   only the browser session cookie. OpenAPI's global default is narrowed to
+   `sessionCookie`; a Bearer header is refused rather than ignored, and a request
+   carrying both a cookie and an Authorization header is rejected as mixed
+   credentials. Human CLI access remains unavailable until #8/#13 define a
+   separate human credential issuance, MFA, storage, renewal, scope reduction and
+   revocation contract. No MCP or Agent credential grants human REST access.
+2. **Agent rotation (#3, #9, #30).** Rotation declares and accepts only
+   `agentSignature`; the separate old-key possession proof is retained. Cookie
+   and Bearer credentials never stand in for either proof.
+3. **MCP (#3, #34, #37).** POST and compatibility DELETE declare all three
+   enabled mechanisms: `agentSignature`, `bearerAuth` and `sessionCookie`.
+   Exactly one credential mechanism may be present; mixed credentials, including
+   a valid cookie plus an invalid Authorization header, are rejected with 401
+   before dispatch. DELETE is declared as the compatibility session termination
+   operation and is limited to the caller's own 2025-11-25 session; 2026-07-28
+   has no protocol session and answers authenticated DELETE with 405.
 
 ## Operation matrix
 
@@ -76,9 +80,10 @@ The CLI column describes attempted calls, not successful authentication.
 
 ## Identity lifecycle
 
-**Read, Write and Approval.** OpenAPI currently offers `bearerAuth` or
-`sessionCookie`. [REST registration](../../internal/controlplane/httpapi/server.go)
-uses the browser session only. #8 issues it after authentication and required MFA.
+**Read, Write and Approval.** OpenAPI declares only `sessionCookie` for human
+REST. [REST registration](../../internal/controlplane/httpapi/server.go)
+uses the browser session only; Bearer and mixed credentials are refused. #8
+issues the session after authentication and required MFA.
 [Authenticate](../../internal/controlplane/authsvc/login.go) checks instance, bound
 origin, absolute and idle expiry, revocation, live account status and current
 scopes. Require those checks on every request. Enforce origin checks for reads
@@ -96,8 +101,8 @@ origin and pre-authentication failures without attributing them to a guessed use
 Preserve request ID, actor, target, action and outcome. Never log tokens, cookies,
 CSRF values, private keys or log bodies.
 
-**Rotate.** The declared alternatives are `agentSignature`, `bearerAuth` and
-`sessionCookie`. The [Agent handler](../../internal/controlplane/httpapi/agent_handlers.go)
+**Rotate.** The only declared and accepted alternative is `agentSignature`.
+The [Agent handler](../../internal/controlplane/httpapi/agent_handlers.go)
 requires a signed request. The enrolled identity and old-key proof must both
 match the current target. Browser MFA and CSRF do not apply. Check request
 freshness, replay protection, expiry, revocation and owner ceiling. Exercise
@@ -106,17 +111,19 @@ proof, duplicate delivery and post-rotation use of the old key. Verify rotation
 and refusal evidence using identifiers only. Never let a browser or service
 token stand in for either proof.
 
-**Call and Terminate.** POST declares only `sessionCookie`. DELETE is absent.
-The [transport](../../internal/controlplane/mcphttp/transport.go) checks Agent
-signature indications first, then Authorization, then the browser cookie.
-Failure of a selected mechanism does not fall through. Require one live identity
-per request. Use #8 for browser sessions, #9/#30 for signed requests and #37
-for scoped static or OAuth credentials. Enforce the issuing principal's current
-ceiling, target grants, credential lifetime and revocation independently of
-protocol sessions. Recheck on every call and subscription admission. Preserve
-Host, Origin, Fetch Metadata and body limits. The MCP cookie path does not call
-the REST mutation CSRF wrapper. Confirm browser request-forgery controls and
-MFA requirements separately before permitting any new mutation.
+**Call and Terminate.** POST and compatibility DELETE declare and accept
+`agentSignature`, `bearerAuth` and `sessionCookie`. The
+[transport](../../internal/controlplane/mcphttp/transport.go) counts the
+credential mechanisms present and rejects more than one before dispatch,
+including a valid cookie plus an invalid Authorization header. With exactly one
+mechanism, failure does not fall through. Require one live identity per request.
+Use #8 for browser sessions, #9/#30 for signed requests and #37 for scoped static
+or OAuth credentials. Enforce the issuing principal's current ceiling, target
+grants, credential lifetime and revocation independently of protocol sessions.
+Recheck on every call and subscription admission. Preserve Host, Origin, Fetch
+Metadata and body limits. The MCP cookie path does not call the REST mutation
+CSRF wrapper. Confirm browser request-forgery controls and MFA requirements
+separately before permitting any new mutation.
 
 Return 401 for invalid authentication and 403 for rejected origin. Preserve
 protocol-specific errors and audit the selected principal, method and outcome
@@ -152,10 +159,8 @@ groups, audit and exports with their domain owners. Review discovery and lease
 operations separately with #34. Do not inherit global Bearer access by default.
 Public version and capability probes must remain independent of account access.
 
-After approval, change one group at a time with OpenAPI, generated types, clients,
-guard tests and inventory rows in the same PR. Retire the matching proposal rows
-together with the resolved gaps. Preserve rejection tests for mixed credentials,
-origin mismatches, expiry, replay, revocation and scope loss. Use synthetic
-identities, disposable SQLite, the production binary, CLI and both MCP revisions.
-Attach contracts, bootstrap, CLI, MCP, integration and ci-required on one tested
-candidate SHA. This proposal alone closes none of the runtime gaps.
+Implemented in #142 with OpenAPI, guard tests, mixed-credential rejection tests
+and the resolved inventory rows in one candidate. Rejection tests for mixed
+credentials, origin mismatches, expiry, replay, revocation and scope loss are
+retained. Evidence is recorded on #142 from one tested candidate SHA; missing
+REST registrations and other undocumented adapters remain with their own owners.

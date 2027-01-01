@@ -9,7 +9,10 @@ OpenAPI contract. Issue #37 owns the credential and quota surface; #34 owns the 
 ## Identity model
 
 A credential belongs to an Agent identity, never to a browser session or a shared service account.
-Every bearer request resolves:
+Exactly one credential mechanism is accepted per MCP request: a signed Agent request, a Bearer
+credential or a browser session cookie. A request presenting more than one mechanism, including a
+valid cookie plus an invalid Authorization header, is rejected with `401 unauthenticated` before
+dispatch (ADR-0012, #142). Every bearer request resolves:
 
 1. the credential by the SHA-256 digest of the presented value;
 2. the owning Agent identity from the Control Plane store;

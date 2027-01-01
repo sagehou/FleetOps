@@ -99,8 +99,9 @@ func TestListenBearerRevalidation(t *testing.T) {
 		}
 	}
 
-	// Preserve the opening request's signature precedence. A replay would fail
-	// since the handler has no signature verifier installed for this refresh.
+	// A signed refresh must not carry the previous bearer header: mixed credentials
+	// are rejected rather than choosing a precedence.
+	request.Header.Del("Authorization")
 	request.Header.Set("X-FleetOps-Agent-Id", initial.Principal.ID)
 	if _, err := handler.revalidateListenActor(ctx, request, initial); err != nil {
 		t.Fatalf("failed signed Agent refresh: %v", err)

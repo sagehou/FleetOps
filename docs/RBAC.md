@@ -94,7 +94,7 @@ The node service checks both the current node and the destination on membership 
 A direct node grant alone cannot assign a group. Moving to no group requires instance scope,
 as does creating an ungrouped node. An archived group can retain existing members, but
 cannot receive new ones. A create replay requires write and read permissions
-and checks the stored node's current visibility. It does not reassign the original group. Group and metadata HTTP registration still depend on #142.
+and checks the stored node's current visibility. It does not reassign the original group. Group and metadata HTTP registration remains unregistered (M03/M04); ADR-0012 fixes the browser session cookie for human REST.
 
 Effective scope is re-read on every authenticated request. No decision is cached between requests.
 A permission or scope reduction therefore applies to the next request, including an in-flight
@@ -278,8 +278,8 @@ appears as a PASS line in a second job.
 
 ## Node group application service (#245)
 
-The control plane wires the application service only. HTTP and Web access remain pending
-the human authentication decision in #142. Callers must supply a freshly authorized human
+The control plane wires the application service only. HTTP and Web registration remains
+pending (M04); ADR-0012 fixes the browser session cookie for human REST. Callers must supply a freshly authorized human
 actor with expanded group scopes for each request, including retries.
 
 - List and detail require `node_groups.read`. SQLite filters by group scope before paging

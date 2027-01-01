@@ -86,18 +86,17 @@ fields, error vocabulary and request correlation. Anonymous probes check public 
 missing OIDC state, missing setup or challenge cookies and malformed POST bodies.
 
 The production MCP transport is exercised with absent credentials and synthetic session,
-bearer and Agent credentials. Checks cover verifier selection, transport-specific 401
-problems and explicit 405 responses for legacy SSE requests. OpenAPI lists only the session
-cookie for `POST /mcp` and omits the [compatibility session](MCP-2026-07-28.md)
-operation `DELETE /mcp`. Both operations are probed before protocol negotiation. Review
-the missing operation and the other two verifier paths with #3, #34 and #37.
+bearer and Agent credentials. Checks cover verifier selection, mixed-credential rejection,
+transport-specific 401 problems and explicit 405 responses for legacy SSE requests. OpenAPI
+declares all three credential mechanisms for `POST /mcp` and the [compatibility session](MCP-2026-07-28.md)
+termination operation `DELETE /mcp`; both are probed before protocol negotiation.
 
-Several operations inherit both `sessionCookie` and `bearerAuth` while the session adapter
-only reads cookies. The Agent signing-key rotation handler requires a signed request even
-though its security alternatives also list browser and bearer credentials. Resolve these
-differences with #3 and the identity owners before changing accepted credentials. Successful
-authentication, authorization scope, CSRF, service availability in a deployment and business
-responses need their own feature tests.
+#142 resolved the authentication differences recorded by ADR-0012: human REST declares and
+accepts only the browser session cookie (Bearer and mixed Authorization headers are refused),
+Agent signing-key rotation declares and accepts only `agentSignature`, and MCP rejects mixed
+credentials before dispatch. The route gap inventory now contains only operations that have
+not yet been registered; successful authentication, authorization scope, CSRF, service
+availability and business responses remain covered by their feature tests.
 
 ## Layering
 

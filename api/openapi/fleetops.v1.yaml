@@ -43,7 +43,6 @@ servers:
     description: Same-origin Control Plane (reverse proxy terminates TLS).
 security:
   - sessionCookie: []
-  - bearerAuth: []
 tags:
   - name: meta
     description: Version negotiation, capability discovery and health.
@@ -1897,8 +1896,6 @@ paths:
         keys never leave the Agent and are never sent to the Control Plane.
       security:
         - agentSignature: []
-        - sessionCookie: []
-        - bearerAuth: []
       parameters:
         - $ref: './components/common.yaml#/parameters/IdempotencyKey'
         - $ref: './components/common.yaml#/parameters/RequestId'
@@ -4064,9 +4061,12 @@ paths:
         `application/json` JSON-RPC response; a `subscriptions/listen` request is answered
         with a `text/event-stream` response stream. The 2025-11-25 compatibility profile
         shares this endpoint and is selected by `MCP-Protocol-Version`. Requests are
-        authenticated by a browser session cookie or by a signed Agent request; the
-        transport-level rejection body is `McpTransportProblem`.
+        authenticated by exactly one of a signed Agent request, a scoped Bearer credential
+        or a browser session cookie; mixed credentials are rejected; the transport-level
+        rejection body is `McpTransportProblem`.
       security:
+        - agentSignature: []
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: './components/mcp.yaml#/parameters/McpMethodHeader'
@@ -4106,7 +4106,7 @@ paths:
               schema:
                 $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
         '401':
-          description: The request is not authenticated.
+          description: The request is not authenticated or presents mixed credentials.
           content:
             application/problem+json:
               schema:
@@ -4137,6 +4137,75 @@ paths:
                 $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
         '429':
           description: A rate limit or the subscription-stream bound rejected the request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '500':
+          description: An unexpected transport failure.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+    delete:
+      operationId: terminateMcpTransport
+      tags: [mcp]
+      summary: Terminate a 2025-11-25 MCP compatibility session
+      description: |
+        Terminates one 2025-11-25 compatibility session owned by the authenticated caller.
+        The 2026-07-28 profile has no protocol session and answers an authenticated DELETE
+        with 405. The caller is authenticated by exactly one of a signed Agent request, a
+        scoped Bearer credential or a browser session cookie; mixed credentials are rejected.
+      security:
+        - agentSignature: []
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/mcp.yaml#/parameters/McpProtocolVersionHeader'
+        - name: Mcp-Session-Id
+          in: header
+          required: true
+          description: Compatibility session identifier owned by the authenticated caller.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '204':
+          description: The caller's compatibility session was terminated.
+        '400':
+          description: The compatibility session identifier, protocol version or request metadata is missing or invalid.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '401':
+          description: The request is not authenticated or presents mixed credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '403':
+          description: The Origin or Host is not accepted by this endpoint.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '404':
+          description: The compatibility session is unknown, expired, foreign or already terminated.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '405':
+          description: The selected protocol revision has no protocol session to terminate.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '422':
+          description: The compatibility session identifier or request metadata is invalid.
           content:
             application/problem+json:
               schema:
