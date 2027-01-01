@@ -46,8 +46,9 @@ func decidedIdentityPolicies() map[string]string {
 		"GET /api/v1/nodes/{nodeId}/log-sources":                      "Read",
 		"POST /api/v1/nodes/{nodeId}/log-sources":                     "Write",
 		"DELETE /api/v1/nodes/{nodeId}/log-sources/{sourceId}":        "Write",
-		"POST /mcp":   "Call",
-		"DELETE /mcp": "Terminate",
+		"POST /mcp":                          "Call",
+		"DELETE /mcp":                        "Terminate",
+		"GET /api/v1/nodes/{nodeId}/metrics": "Read",
 	}
 }
 

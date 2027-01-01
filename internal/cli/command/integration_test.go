@@ -119,6 +119,7 @@ func TestReadOnlyQueriesAgainstTemporaryControlPlane(t *testing.T) {
 type requestRecorder struct {
 	mu        sync.Mutex
 	auth      []string
+	csrf      []string
 	userAgent []string
 }
 
@@ -127,7 +128,8 @@ func (r *requestRecorder) record(req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.auth = append(r.auth, req.Header.Get("Authorization"))
+	r.auth = append(r.auth, req.Header.Get("Cookie"))
+	r.csrf = append(r.csrf, req.Header.Get("X-CSRF-Token"))
 	r.userAgent = append(r.userAgent, req.Header.Get("User-Agent"))
 }
 
@@ -145,6 +147,7 @@ func (r *requestRecorder) check(t *testing.T, mark int) {
 
 	r.mu.Lock()
 	auth := append([]string(nil), r.auth[mark:]...)
+	csrf := append([]string(nil), r.csrf[mark:]...)
 	agents := append([]string(nil), r.userAgent[mark:]...)
 	r.mu.Unlock()
 
@@ -152,8 +155,11 @@ func (r *requestRecorder) check(t *testing.T, mark int) {
 		t.Error("no request reached the temporary Control Plane")
 	}
 	for index, value := range auth {
-		if value != "Bearer "+syntheticToken {
-			t.Errorf("request %d Authorization = %q, want the stored credential presented as bearer", index, value)
+		if value != "fleetops_session="+syntheticToken {
+			t.Errorf("request %d Cookie = %q, want the stored browser session cookie", index, value)
+		}
+		if csrf[index] != syntheticCSRF {
+			t.Errorf("request %d X-CSRF-Token = %q, want the session CSRF token", index, csrf[index])
 		}
 		if agents[index] != "fleetopsctl" {
 			t.Errorf("request %d User-Agent = %q, want fleetopsctl", index, agents[index])

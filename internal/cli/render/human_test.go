@@ -194,7 +194,8 @@ func TestMetricsRenderMissingAggregatesAsDash(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, "en-US").Metrics(&buffer, "11111111-1111-1111-1111-111111111111", []generated.MetricBatchItem{entry})
+	newRenderer(t, "en-US").Metrics(&buffer, "11111111-1111-1111-1111-111111111111", []generated.MetricBatchItem{entry},
+		generated.PageInfo{HasMore: true, Limit: 5, NextCursor: func() *generated.Cursor { cursor := generated.Cursor("mc_next"); return &cursor }()})
 	rendered := buffer.String()
 
 	if !strings.Contains(rendered, "cpu.usage_percent") {
@@ -209,13 +210,16 @@ func TestMetricsRenderMissingAggregatesAsDash(t *testing.T) {
 	if strings.Contains(rendered, "0 0 0") {
 		t.Errorf("a missing aggregate was rendered as zero: %s", rendered)
 	}
+	if !strings.Contains(rendered, "next_cursor=mc_next") {
+		t.Errorf("page continuation metadata was not rendered: %s", rendered)
+	}
 }
 
 func TestMetricsEmptyListIsExplicit(t *testing.T) {
 	t.Parallel()
 
 	var buffer bytes.Buffer
-	newRenderer(t, "en-US").Metrics(&buffer, "node-1", nil)
+	newRenderer(t, "en-US").Metrics(&buffer, "node-1", nil, generated.PageInfo{HasMore: false, Limit: 50})
 	if !strings.Contains(buffer.String(), "none") {
 		t.Errorf("an empty metric page must say none: %s", buffer.String())
 	}

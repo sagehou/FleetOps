@@ -22,7 +22,7 @@ import (
 // token is obtained (interactive login, device flow, token exchange); this command accepts
 // whatever that flow produces and keeps it opaque:
 //
-//   - the token is read from the FLEETOPS_TOKEN environment variable or stdin, never from a
+//   - the token is read from the FLEETOPS_SESSION environment variable or stdin, never from a
 //     command-line flag, because an argument is visible to every user in `ps` and is written
 //     to shell history;
 //   - it is verified with an authenticated read before being stored, so a broken token fails at
@@ -33,7 +33,7 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 	// "unknown flag": the value must never travel through argv.
 	var tokenFlag string
 	flags, positional, err := a.parseFlags("login", global, args, func(fs *flag.FlagSet) {
-		fs.StringVar(&tokenFlag, "token", "", "rejected: pass the credential on stdin or in FLEETOPS_TOKEN")
+		fs.StringVar(&tokenFlag, "token", "", "rejected: pass the session cookie on stdin or in FLEETOPS_SESSION")
 	})
 	if err != nil {
 		return a.usageFailure(flags, err)
@@ -60,7 +60,7 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 		})
 	}
 
-	token, source, err := a.readLoginToken(a.env.Env)
+	cookie, source, err := a.readLoginSession(a.env.Env)
 	if err != nil {
 		return a.fail(session, err)
 	}
@@ -69,7 +69,7 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 		session.settings.Server,
 		apiclient.WithTimeout(time.Duration(session.settings.TimeoutSecs)*time.Second),
 		apiclient.WithLanguage(session.language),
-		apiclient.WithAuthorizer(staticAuthorizer{token: token}),
+		apiclient.WithAuthorizer(sessionAuthorizer{cookie: cookie}),
 	)
 	if err != nil {
 		return a.fail(session, &output.ConfigError{
@@ -79,9 +79,9 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 		})
 	}
 
-	// Verify before storing: a credential that fails here would otherwise fail on every later
-	// command with a confusing error.
-	profile, err := client.Profile(ctx)
+	// Verify before storing: the browser session must still be live and its CSRF token is
+	// needed for later mutations.
+	verified, err := client.Session(ctx)
 	if err != nil {
 		return a.fail(session, err)
 	}
@@ -89,9 +89,10 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 	stored := source != sourceEnvironment
 	if stored {
 		credential := creds.Credential{
-			Method:    creds.MethodBearer,
+			Method:    creds.MethodSession,
 			Server:    client.BaseURL(),
-			Token:     token,
+			Token:     cookie,
+			CSRFToken: creds.Secret(verified.CsrfToken),
 			CreatedAt: a.env.Now().UTC(),
 		}
 		if saveErr := a.env.CredentialStore.Save(credential); saveErr != nil {
@@ -105,8 +106,8 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 
 	result := loginResult{
 		Server:       client.BaseURL(),
-		Username:     profile.Username,
-		UserID:       string(profile.UserID),
+		Username:     verified.User.Username,
+		UserID:       string(verified.User.ID),
 		Stored:       stored,
 		TokenSource:  string(source),
 		CredentialAt: a.env.CredentialStore.Path(),
@@ -116,7 +117,7 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 		if stored {
 			a.line(session.catalog.Tf(messages.MsgLoginStored, map[string]string{"server": result.Server}))
 		} else {
-			a.line(session.catalog.Tf(messages.MsgLoginTokenEnv, map[string]string{"env": config.EnvToken}))
+			a.line(session.catalog.Tf(messages.MsgLoginTokenEnv, map[string]string{"env": config.EnvSession}))
 		}
 		a.line(session.catalog.Tf(messages.MsgLoginVerifiedAs, map[string]string{"username": result.Username}))
 	})
@@ -144,14 +145,12 @@ const (
 	sourceStdin       tokenSource = "stdin"
 )
 
-// readLoginToken reads the credential from the environment or stdin.
+// readLoginSession reads the imported browser session cookie from the environment or stdin.
 //
-// stdin is accepted so an operator can pipe a token from a secret manager without it ever
-// appearing in a process table, a shell history or a terminal scrollback. An interactive
-// terminal is not read: a half-implemented prompt would be worse than an explicit error, and
-// the interactive flow belongs to Issue #8.
-func (a *App) readLoginToken(env []string) (creds.Secret, tokenSource, error) {
-	if value := strings.TrimSpace(config.LookupEnv(env, config.EnvToken)); value != "" {
+// stdin is accepted so an operator can pass the cookie without it ever appearing in a process
+// table, a shell history or a terminal scrollback. An interactive terminal is not read.
+func (a *App) readLoginSession(env []string) (creds.Secret, tokenSource, error) {
+	if value := strings.TrimSpace(config.LookupEnv(env, config.EnvSession)); value != "" {
 		return creds.Secret(value), sourceEnvironment, nil
 	}
 
@@ -183,7 +182,7 @@ func tokenFlagRejectedError() error {
 	return &output.ConfigError{
 		Message: "the credential must not be passed as a flag",
 		Key:     string(messages.MsgLoginTokenRejected),
-		Args:    map[string]string{"env": config.EnvToken},
+		Args:    map[string]string{"env": config.EnvSession},
 	}
 }
 
@@ -195,7 +194,7 @@ func missingStdinError() error {
 	return &output.ConfigError{
 		Message: "no credential supplied",
 		Key:     string(messages.MsgLoginNeedStdin),
-		Args:    map[string]string{"env": config.EnvToken},
+		Args:    map[string]string{"env": config.EnvSession},
 	}
 }
 
@@ -309,7 +308,7 @@ func (a *App) runStatus(global, args []string) int {
 	credentialElsewhere := false
 	switch {
 	case session.settings.Token != "":
-		credentialMethod = string(creds.MethodBearer)
+		credentialMethod = string(creds.MethodSession)
 	default:
 		if credential, loadErr := a.env.CredentialStore.Load(); loadErr == nil {
 			credentialServer = credential.Server
@@ -347,7 +346,7 @@ func (a *App) runStatus(global, args []string) int {
 				// Naming the other server is what turns a silent no-op into a fixable state.
 				a.line(catalog.Tf(messages.MsgStatusCredentialElsewhere, map[string]string{"server": credentialServer}))
 			}
-			a.line(catalog.Tf(messages.MsgStatusAuthenticate, map[string]string{"env": config.EnvToken}))
+			a.line(catalog.Tf(messages.MsgStatusAuthenticate, map[string]string{"env": config.EnvSession}))
 		}
 	})
 }

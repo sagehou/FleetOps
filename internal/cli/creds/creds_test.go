@@ -32,9 +32,10 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 
 	store, path := newStore(t)
 	credential := creds.Credential{
-		Method:    creds.MethodBearer,
+		Method:    creds.MethodSession,
 		Server:    "https://fleetops.example.com",
 		Token:     creds.Secret(sampleToken),
+		CSRFToken: creds.Secret("synthetic-csrf-token"),
 		CreatedAt: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC),
 	}
 	if err := store.Save(credential); err != nil {
@@ -45,10 +46,10 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if loaded.Token.Reveal() != sampleToken {
-		t.Errorf("token round-trip failed")
+	if loaded.Token.Reveal() != sampleToken || loaded.CSRFToken.Reveal() != "synthetic-csrf-token" {
+		t.Errorf("session credential round-trip failed")
 	}
-	if loaded.Method != creds.MethodBearer {
+	if loaded.Method != creds.MethodSession {
 		t.Errorf("method = %q", loaded.Method)
 	}
 	if loaded.Version != 1 {
@@ -71,7 +72,7 @@ func TestSaveCreatesPrivateDirectory(t *testing.T) {
 	nested := filepath.Join(dir, "deep", "fleetops")
 	store := creds.NewStore(filepath.Join(nested, "credentials.json"))
 
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Token: creds.Secret(sampleToken)}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Token: creds.Secret(sampleToken)}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -93,7 +94,7 @@ func TestLoadRejectsReadableByOthersFile(t *testing.T) {
 	}
 
 	store, path := newStore(t)
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Token: creds.Secret(sampleToken)}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Token: creds.Secret(sampleToken)}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if err := os.Chmod(path, 0o644); err != nil {
@@ -163,7 +164,7 @@ func TestSaveRejectsEmptyToken(t *testing.T) {
 
 	store, _ := newStore(t)
 
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer}); err == nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession}); err == nil {
 		t.Fatal("expected an error when storing an empty credential")
 	}
 }
@@ -173,10 +174,10 @@ func TestSaveReplacesAtomically(t *testing.T) {
 	t.Parallel()
 
 	store, path := newStore(t)
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Token: creds.Secret("first")}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Token: creds.Secret("first")}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Token: creds.Secret("second")}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Token: creds.Secret("second")}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -207,7 +208,7 @@ func TestDeleteIsIdempotent(t *testing.T) {
 	if err := store.Delete(); err != nil {
 		t.Fatalf("Delete on a missing file: %v", err)
 	}
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Token: creds.Secret(sampleToken)}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Token: creds.Secret(sampleToken)}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if err := store.Delete(); err != nil {
@@ -258,7 +259,7 @@ func TestCredentialFormattingHidesTokenButFileIsUsable(t *testing.T) {
 	// Saving uses JSON, so the on-disk form must contain the value; that is why the value is
 	// never rendered through the credential document itself.
 	store, path := newStore(t)
-	if err := store.Save(creds.Credential{Method: creds.MethodBearer, Token: creds.Secret(sampleToken)}); err != nil {
+	if err := store.Save(creds.Credential{Method: creds.MethodSession, Token: creds.Secret(sampleToken)}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	onDisk, err := os.ReadFile(path)
@@ -270,8 +271,22 @@ func TestCredentialFormattingHidesTokenButFileIsUsable(t *testing.T) {
 	}
 	// A rendered Credential must still hide the value, because it is what an error message or
 	// a debug print would show.
-	rendered := fmtSprintf("%+v", creds.Credential{Method: creds.MethodBearer, Token: creds.Secret(sampleToken)})
+	rendered := fmtSprintf("%+v", creds.Credential{Method: creds.MethodSession, Token: creds.Secret(sampleToken)})
 	if strings.Contains(rendered, sampleToken) {
 		t.Errorf("Credential formatting leaked the secret: %s", rendered)
+	}
+}
+
+func TestLegacyBearerCredentialIsRefused(t *testing.T) {
+	t.Parallel()
+	store, path := newStore(t)
+	if err := os.WriteFile(path, []byte(`{"version":1,"method":"opaque_bearer","server":"https://fleetops.example.com","token":"legacy","created_at":"2026-12-12T08:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); err == nil {
+		t.Fatal("legacy bearer credential was accepted for the session-only CLI")
+	}
+	if err := store.Save(creds.Credential{Method: "opaque_bearer", Token: "legacy"}); err == nil {
+		t.Fatal("unsupported bearer method was stored")
 	}
 }

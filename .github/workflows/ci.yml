@@ -5321,6 +5321,14 @@ jobs:
           go test -race -covermode=atomic -coverprofile=dist/cli/coverage.out ./internal/cli/... \
             -v 2>&1 | tee dist/cli/cli-test.log
 
+      - name: Assert the CLI acceptance tests ran
+        run: |
+          set -euo pipefail
+          for name in TestReadOnlyQueriesAgainstTemporaryControlPlane TestLoginReadsTheCredentialFromStdin TestLoginVerifiesThenStoresCredential TestNodeMetricsRequestsOnePageAndPreservesPageInfo; do
+            grep -Fq -- "--- PASS: ${name} " dist/cli/cli-test.log || { echo "::error title=Missing CLI test::${name}"; exit 1; }
+          done
+          echo "CLI acceptance tests ran"
+
       - name: Coverage summary
         if: always()
         run: |
@@ -5342,10 +5350,9 @@ jobs:
       - name: Drive the real binaries
         run: |
           set -euo pipefail
-          # No Control Plane listener exists yet (#4/#8 add it), so this step asserts what the
-          # binaries can actually be asked today: that both report the shared build document and
-          # that the CLI fails cleanly and predictably when the endpoint cannot serve a request,
-          # instead of crashing or inventing a result.
+          # The offline binary checks assert the shared build document and predictable transport
+          # failure; the harness integration suite drives the real CLI against the real Control
+          # Plane for the session-imported metrics query.
           ./bin/fleetops-controlplane -version > dist/cli/controlplane-version.json
           ./bin/fleetopsctl -version > dist/cli/cli-version.json
           python3 - <<'PY'

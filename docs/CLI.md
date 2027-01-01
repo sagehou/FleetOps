@@ -13,9 +13,9 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl health [live\|ready]` | `GET /api/v1/health/{live,ready}` | `HealthReport` |
 | `fleetopsctl nodes list` | `GET /api/v1/nodes` | `NodeList` |
 | `fleetopsctl node get <nodeId>` | `GET /api/v1/nodes/{nodeId}` | `Node` |
-| `fleetopsctl node metrics <nodeId>` | none yet — pending human CLI credential contract; see [Contract gap](#contract-gap-node-metrics) | — |
+| `fleetopsctl node metrics <nodeId>` | `GET /api/v1/nodes/{nodeId}/metrics` | `NodeMetricList` (one page; `page_info` preserved) |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
-| `fleetopsctl login` | `GET /api/v1/profile` (verification only) | `Profile` |
+| `fleetopsctl login` | `GET /api/v1/auth/session` (session verification) | `AuthSession` |
 | `fleetopsctl logout` | — local credential removal | — |
 | `fleetopsctl status` | — reported local state | — |
 | `fleetopsctl mcp config ...` | — local MCP client configuration (#39), see [MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md) | — |
@@ -179,7 +179,7 @@ Precedence: command-line flag > environment variable > config file > built-in de
 | Output | `--output` | `FLEETOPS_OUTPUT` | `output` |
 | Language | `--language` | `FLEETOPS_LANGUAGE` | `language` |
 | Timeout | `--timeout` | — | `timeout_seconds` |
-| Credential | — (never a flag) | `FLEETOPS_TOKEN` | never stored here |
+| Credential | — (never a flag) | `FLEETOPS_SESSION` | never printed; stored only in the 0600 credential file |
 
 The config file lives at `$FLEETOPS_CONFIG`, else `$XDG_CONFIG_HOME/fleetops/config.json`, else
 `~/.config/fleetops/config.json`.
@@ -189,59 +189,68 @@ or a fragment is rejected: a credential in a URL ends up in shell history and pr
 
 ## Credentials
 
+ADR-0012 (#142) confines human REST to the browser session cookie. Issue #317 defines the CLI
+credential as that same existing browser session cookie, imported by `fleetopsctl login`; no new
+server credential type or endpoint is introduced, and Agent/MCP Bearer credentials are never
+used or accepted for human REST.
+
 The credential is stored in `credentials.json` next to the config file (`$FLEETOPS_CREDENTIALS`
 overrides the path):
 
 - the directory is created `0700` and the file `0600`;
 - a file readable by group or others is **refused**, not silently used;
 - writes are atomic, so an interrupted command cannot truncate a working credential;
-- the token is opaque. The CLI never parses it, and it is never printed, logged or audited;
+- the credential contains the opaque `fleetops_session` cookie value and the session-bound CSRF
+  token returned by `GET /api/v1/auth/session`; neither is parsed, printed, logged or audited;
 - the credential is **bound to the server that issued it**. Each stored credential records its
   server, normalized (`https://host/` and `https://host` are the same endpoint); a request to a
   different host, port or base path is sent **without** that credential, and the CLI says so on
-  stderr and in `fleetopsctl status`. A token from one deployment can therefore never be handed to
+  stderr and in `fleetopsctl status`. A session from one deployment can never be handed to
   another, even if `--server` is pointed somewhere new mid-session. An environment credential
-  (`FLEETOPS_TOKEN`) is exempt on purpose: it is supplied per invocation, so the caller has already
-  chosen the server it applies to.
+  (`FLEETOPS_SESSION`) is exempt on purpose: it is supplied per invocation, so the caller has
+  already chosen the server it applies to.
 
-`fleetopsctl login` reads the token from `FLEETOPS_TOKEN` or stdin — **never from a flag**, because
-an argument is visible to every user in `ps` and is written to shell history. `--token` exists only
-so the mistake is answered with an explanation of the two supported channels, and no `--stdin` flag
-exists at all: stdin is read when it is not a terminal. The token is verified with an authenticated
-read before it is stored, so a broken credential fails at login instead of on the next command.
+The session cookie is issued by the existing browser native login/MFA (or OIDC) flow. Obtain it
+from the browser session and pass it to `login` without putting it in argv:
 
-A command run without any credential sends no `Authorization` header and reports the server's `401`
-as `unauthenticated` (exit `4`). That is deliberate: `health` and `ready` are public operations, and
-they are exactly what an operator runs while a credential is unavailable.
+- `fleetopsctl login` reads the cookie from `FLEETOPS_SESSION` or stdin — **never from a flag**,
+  because an argument is visible to every user in `ps` and is written to shell history;
+- `login` verifies it with `GET /api/v1/auth/session` before storing, captures the returned CSRF
+  token, and never stores an unverified value;
+- subsequent requests send `Cookie: fleetops_session=<value>` and, when stored, the
+  `X-CSRF-Token` header; `Authorization: Bearer` is never sent by the human CLI;
+- every request is re-authorized against the server-side session, so expiry, idle timeout, scope
+  reduction, role change and session revocation take effect on the next command; `logout` removes
+  the local credential file (revoke the browser session separately when needed).
 
 ```sh
-printf '%s' "$TOKEN" | fleetopsctl login --server https://fleetops.example.com
+printf '%s' "$SESSION_COOKIE" | fleetopsctl login --server https://fleetops.example.com
 fleetopsctl nodes list --output json
 fleetopsctl logout
 ```
 
-`login` stores the credential; it does not implement authentication. Issue #8 owns how a token is
-obtained, and the client presents whatever that flow produces through a replaceable
-`apiclient.Authorizer` interface, so changing the mechanism never touches the command tree.
+A command run without any credential sends no cookie and reports the server's `401` as
+`unauthenticated` (exit `4`). That is deliberate: `health` and `ready` are public operations, and
+they are exactly what an operator runs while a credential is unavailable.
 
-ADR-0012 (#142) records that the human REST surface accepts only the browser session cookie:
-Bearer and mixed Authorization headers are refused. The separate human CLI credential issuance,
-MFA, storage, renewal, scope reduction and revocation flow remains unavailable until #8/#13
-define it; the CLI's stored opaque credential is not a substitute for that contract.
+## Node metrics
 
-## Contract gap: node metrics
+`fleetopsctl node metrics <nodeId>` reads one page from `GET /api/v1/nodes/{nodeId}/metrics`.
+It requires a human session with `nodes.metrics.read` and current node scope; Agent and MCP
+credentials are not accepted.
 
-Issue #216 publishes the human REST operation `GET /api/v1/nodes/{nodeId}/metrics` with closed
-UTC window filters, exact series/label dimensions, bounded ephemeral public cursors and
-`{items: MetricBatchItem[], page_info: PageInfo}`. It accepts only a browser session cookie.
+The query supports `--from` and `--to` (UTC RFC 3339 bounds on `window_end`, maximum span 24
+hours; omitted endpoints use the server's latest-hour default), `--series` (exact series key),
+`--labels` (one JSON object mapping label names to string values; `{}` matches only unlabelled
+rows), `--limit` (1–200, default 50), `--order` (`asc`/`desc`, default `desc`) and `--cursor` (the
+opaque `next_cursor` from the previous page). The server binds the cursor to the caller, node,
+filters, order and first resolved interval; an invalid or expired cursor returns
+`422 validation_failed` with recovery `refresh_cursor`.
 
-ADR-0012 (#142) keeps human CLI credentials unavailable until #8/#13 define a separate human
-credential issuance, MFA, storage, renewal, scope reduction and revocation contract. The CLI
-therefore keeps this command behind the replacement seam and reports `unauthenticated`
-(exit code `4`) without issuing a request; the CLI's stored Bearer credential cannot call a
-session-cookie REST operation. Once that credential contract is approved, `apiclient.MetricsReader`
-gets the request implementation with `--from`, `--to`, `--series`, `--labels`, `--limit`, `--order`
-and `--cursor` support while preserving one-page output and `page_info`.
+The command sends exactly one request and prints one page. JSON output is the generated
+`NodeMetricList` document with `items` and `page_info` (including `next_cursor`); human output
+prints the same rollup rows and a `page_info` line. It never follows cursors automatically and
+never drops continuation metadata.
 
 ## Internationalization
 
@@ -294,15 +303,10 @@ What runs today:
   with a piped credential, the argv refusal, stale-status reporting, update refusal over a hand
   edit, rollback and removal; the `mcpclient` job in `.github/workflows/ci.yml` runs them together
   with the generator and server-side tests.
-
-What does **not** run yet, and why:
-
-- **A read-only query against the real Control Plane is pending the human CLI credential
-  contract.** The Control Plane HTTP listener and browser-session REST operations exist, but
-  ADR-0012 (#142) configures human REST for browser session cookies only and leaves human CLI
-  credential issuance/MFA/storage unavailable pending #8/#13 follow-up. The CLI is exercised
-  against an in-process server; connecting `cli-integration` to the real Control Plane requires
-  that credential contract first.
+- Real Control Plane: Issue #317 imports an existing browser session cookie through
+  `fleetopsctl login`; the integration case `e2e/node-metrics-query` drives the real
+  `fleetopsctl` binary against the temporary Control Plane through session login, paginated JSON,
+  human `page_info` output and `refresh_cursor` errors.
 
 All required verification runs in GitHub Actions; a local `go build`/`go vet` is convenience only,
 and tests and cross-builds are evidence that stays in CI.

@@ -477,7 +477,7 @@ func (a *App) prepare(flags globalFlags) (*session, error) {
 // A missing file is not an error here: the request will fail as unauthenticated with a hint to log
 // in, which is the honest answer. An unreadable file is refused as a configuration error.
 func (a *App) checkCredentialPermissions() error {
-	if config.LookupEnv(a.env.Env, config.EnvToken) != "" {
+	if config.LookupEnv(a.env.Env, config.EnvSession) != "" {
 		// An environment credential never touches the disk, so file permissions are irrelevant.
 		return nil
 	}
@@ -520,7 +520,7 @@ func sameServer(stored, current string) bool {
 // stored file is the fallback for interactive use.
 func (a *App) authorizerFor(resolved config.Resolved) apiclient.Authorizer {
 	if resolved.Token != "" {
-		return staticAuthorizer{token: creds.Secret(resolved.Token)}
+		return sessionAuthorizer{cookie: creds.Secret(resolved.Token)}
 	}
 
 	// A stored credential is read once here, after prepare() has already validated its
@@ -528,36 +528,40 @@ func (a *App) authorizerFor(resolved config.Resolved) apiclient.Authorizer {
 	credential, err := a.env.CredentialStore.Load()
 	if err == nil {
 		// The credential is bound to the server it was issued for. Sending it to a different
-		// server would hand one deployment's token to another, so a mismatched credential is
-		// treated as "not signed in" for this server instead.
-		if sameServer(credential.Server, resolved.Server) {
-			return staticAuthorizer{token: credential.Token}
+		// server would hand one deployment's session cookie to another, so a mismatched
+		// credential is treated as "not signed in" for this server instead.
+		if sameServer(credential.Server, resolved.Server) && credential.Method == creds.MethodSession {
+			return sessionAuthorizer{cookie: credential.Token, csrf: credential.CSRFToken}
 		}
 
 		return nil
 	}
 
-	// No credential at all: send no Authorization header and let the server answer. Health and
-	// readiness are public operations in the contract, so requiring a credential would break the
-	// one command an operator runs while the Control Plane is degraded. For every other operation
-	// the server's 401 is the answer, and it maps to the same exit code.
+	// No credential at all: send no cookie and let the server answer. Health and readiness are
+	// public operations in the contract, so requiring a credential would break the one command
+	// an operator runs while the Control Plane is degraded. For every other operation the
+	// server's 401 is the answer, and it maps to the same exit code.
 	return nil
 }
 
-// staticAuthorizer presents one token for the requests of a single process.
+// sessionAuthorizer presents the imported browser session cookie and its CSRF token.
 //
-// The token may come from the credential file or the environment; both are opaque here.
-type staticAuthorizer struct {
-	token creds.Secret
+// It never sends Authorization: ADR-0012 confines human REST to the session cookie and the
+// Agent/MCP bearer credentials cannot stand in for a human identity.
+type sessionAuthorizer struct {
+	cookie creds.Secret
+	csrf   creds.Secret
 }
 
 // Authorize implements apiclient.Authorizer.
-func (s staticAuthorizer) Authorize(_ context.Context, req *http.Request) error {
-	if s.token == "" {
+func (s sessionAuthorizer) Authorize(_ context.Context, req *http.Request) error {
+	if s.cookie == "" {
 		return apiclient.ErrNoCredential
 	}
-	// One of only two places the raw value leaves the process, and only as a request header.
-	req.Header.Set("Authorization", "Bearer "+s.token.Reveal())
+	req.AddCookie(&http.Cookie{Name: "fleetops_session", Value: s.cookie.Reveal()})
+	if s.csrf != "" {
+		req.Header.Set("X-CSRF-Token", s.csrf.Reveal())
+	}
 
 	return nil
 }
