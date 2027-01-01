@@ -98,7 +98,7 @@ func newExecutor(t *testing.T, docker *adapters.FakeDocker, systemd *adapters.Fa
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	return executor
+	return withTestConfirmation(executor)
 }
 
 // TestExecutorRestartsAContainerAndVerifiesState proves the whole success path: the target is
@@ -431,6 +431,7 @@ func TestExecutorAppliesAnApprovedDropin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
+	executor = withTestConfirmation(executor)
 	task := dropinTask(t)
 	result, steps := executor.Execute(context.Background(), task, nil)
 	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
@@ -461,6 +462,7 @@ func TestExecutorRefusesTamperedDropinContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
+	executor = withTestConfirmation(executor)
 	task := dropinTask(t)
 	entry := task.Steps[0].Checkpoint["systemd_dropin"].(map[string]any)
 	entry["content"] = "[Service]\nRestart=no\n"
@@ -496,6 +498,7 @@ func TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
+	executor = withTestConfirmation(executor)
 	result, steps := executor.Execute(context.Background(), dropinTask(t), nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) {
 		t.Fatalf("rolled-back outcome = %s, want failed", result.Outcome)
@@ -522,6 +525,7 @@ func TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
+	executor = withTestConfirmation(executor)
 	result, steps = executor.Execute(context.Background(), dropinTask(t), nil)
 	if result.Outcome != string(domain.TaskOutcomeUnknown) {
 		t.Fatalf("uncertain outcome = %s, want unknown", result.Outcome)

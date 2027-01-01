@@ -299,6 +299,17 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 		}, operation.Name, targetResolution)
 		finished := e.options.Now().UTC()
 		step.FinishedAt = &finished
+		if actionErr != nil && isWriteConfirmationError(actionErr) && ctx.Err() != nil {
+			// The confirmation gate failed because execution was cancelled or the lease was lost
+			// before any host call. Report the safe stop instead of an uncertain side effect.
+			step.Status = generated.StepStatusSkipped
+			for _, remaining := range order[processed:] {
+				markStep(&steps[positions[remaining]], generated.StepStatusSkipped)
+			}
+			result.Outcome = string(domain.TaskOutcomeCancelled)
+			result.ExitSummary["reason_code"] = "cancelled_at_checkpoint"
+			return result, steps
+		}
 		if actionErr != nil {
 			e.options.Logger.Warn("operation step failed", "task_id", task.ID, "step_id", step.StepID, "error", actionErr.Error())
 			if errors.Is(actionErr, adapters.ErrOperationUncertain) ||
@@ -554,7 +565,21 @@ func (e *operationExecutor) resolveTargets(ctx context.Context, operation domain
 func (e *operationExecutor) runStep(ctx context.Context, binding adapters.OperationBinding, operation string, target *targetResolution) error {
 	stepCtx, cancel := context.WithTimeout(ctx, e.options.StepTimeout)
 	defer cancel()
-	stepCtx = adapters.WithOperationBinding(stepCtx, binding)
+	confirmed := func(subOperation int64) (context.Context, error) {
+		permit, err := RequestWriteConfirmation(stepCtx, confirmationRequestForBinding(binding, operation, subOperation, []string{binding.ResourceID}))
+		if err != nil {
+			return stepCtx, err
+		}
+		if err := stepCtx.Err(); err != nil {
+			return stepCtx, fmt.Errorf("%w: execution stopped after confirmation", ErrWriteConfirmationRefused)
+		}
+		if !e.options.Now().UTC().Before(permit.ExpiresAt) {
+			return stepCtx, fmt.Errorf("%w: the permit expired before the host call", ErrWriteConfirmationExpired)
+		}
+		confirmedBinding := binding
+		confirmedBinding.Confirmation = &permit
+		return adapters.WithOperationBinding(stepCtx, confirmedBinding), nil
+	}
 	switch operation {
 	case domain.OperationDockerStart, domain.OperationDockerStop, domain.OperationDockerRestart:
 		if e.options.DockerLifecycle == nil {
@@ -563,13 +588,17 @@ func (e *operationExecutor) runStep(ctx context.Context, binding adapters.Operat
 		if target.Container == nil {
 			return adapters.ErrTargetNotFound
 		}
+		callCtx, err := confirmed(0)
+		if err != nil {
+			return err
+		}
 		switch operation {
 		case domain.OperationDockerStart:
-			return e.options.DockerLifecycle.StartContainer(stepCtx, adapters.ContainerRef{ID: target.Container.ID})
+			return e.options.DockerLifecycle.StartContainer(callCtx, adapters.ContainerRef{ID: target.Container.ID})
 		case domain.OperationDockerStop:
-			return e.options.DockerLifecycle.StopContainer(stepCtx, adapters.ContainerRef{ID: target.Container.ID})
+			return e.options.DockerLifecycle.StopContainer(callCtx, adapters.ContainerRef{ID: target.Container.ID})
 		default:
-			return e.options.DockerLifecycle.RestartContainer(stepCtx, adapters.ContainerRef{ID: target.Container.ID})
+			return e.options.DockerLifecycle.RestartContainer(callCtx, adapters.ContainerRef{ID: target.Container.ID})
 		}
 	case domain.OperationComposeStart, domain.OperationComposeStop, domain.OperationComposeRestart:
 		if e.options.DockerLifecycle == nil {
@@ -580,14 +609,26 @@ func (e *operationExecutor) runStep(ctx context.Context, binding adapters.Operat
 		}
 		for index := range target.Containers {
 			container := target.Containers[index]
+			callCtx, confirmErr := confirmed(int64(index))
+			if confirmErr != nil {
+				if index > 0 && !errors.Is(confirmErr, ErrWriteConfirmationRefused) {
+					return fmt.Errorf("%w: %w", adapters.ErrOperationUncertain, confirmErr)
+				}
+				if index > 0 {
+					// Earlier containers of this service were already changed; refusing the next
+					// permit leaves a partial application that must be reconciled.
+					return fmt.Errorf("%w: %w", adapters.ErrOperationUncertain, confirmErr)
+				}
+				return confirmErr
+			}
 			var err error
 			switch operation {
 			case domain.OperationComposeStart:
-				err = e.options.DockerLifecycle.StartContainer(stepCtx, adapters.ContainerRef{ID: container.ID})
+				err = e.options.DockerLifecycle.StartContainer(callCtx, adapters.ContainerRef{ID: container.ID})
 			case domain.OperationComposeStop:
-				err = e.options.DockerLifecycle.StopContainer(stepCtx, adapters.ContainerRef{ID: container.ID})
+				err = e.options.DockerLifecycle.StopContainer(callCtx, adapters.ContainerRef{ID: container.ID})
 			default:
-				err = e.options.DockerLifecycle.RestartContainer(stepCtx, adapters.ContainerRef{ID: container.ID})
+				err = e.options.DockerLifecycle.RestartContainer(callCtx, adapters.ContainerRef{ID: container.ID})
 			}
 			if err != nil {
 				if index > 0 && !errors.Is(err, adapters.ErrOperationUncertain) {
@@ -608,24 +649,28 @@ func (e *operationExecutor) runStep(ctx context.Context, binding adapters.Operat
 		if target.Unit == nil {
 			return adapters.ErrTargetNotFound
 		}
+		callCtx, err := confirmed(0)
+		if err != nil {
+			return err
+		}
 		ref := adapters.UnitRef{Name: target.Unit.Name}
 		switch operation {
 		case domain.OperationSystemdStart:
-			return e.options.SystemdLifecycle.StartUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.StartUnit(callCtx, ref)
 		case domain.OperationSystemdStop:
-			return e.options.SystemdLifecycle.StopUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.StopUnit(callCtx, ref)
 		case domain.OperationSystemdRestart:
-			return e.options.SystemdLifecycle.RestartUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.RestartUnit(callCtx, ref)
 		case domain.OperationSystemdEnable:
-			return e.options.SystemdLifecycle.EnableUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.EnableUnit(callCtx, ref)
 		case domain.OperationSystemdDisable:
-			return e.options.SystemdLifecycle.DisableUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.DisableUnit(callCtx, ref)
 		case domain.OperationSystemdMask:
-			return e.options.SystemdLifecycle.MaskUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.MaskUnit(callCtx, ref)
 		case domain.OperationSystemdUnmask:
-			return e.options.SystemdLifecycle.UnmaskUnit(stepCtx, ref)
+			return e.options.SystemdLifecycle.UnmaskUnit(callCtx, ref)
 		default:
-			return e.options.SystemdLifecycle.DaemonReload(stepCtx, ref)
+			return e.options.SystemdLifecycle.DaemonReload(callCtx, ref)
 		}
 	case domain.OperationSystemdDropinApply:
 		if e.options.SystemdDropin == nil {
@@ -638,7 +683,11 @@ func (e *operationExecutor) runStep(ctx context.Context, binding adapters.Operat
 		if !ok {
 			return fmt.Errorf("%w: the approved drop-in content is missing", adapters.ErrDenied)
 		}
-		result, err := e.options.SystemdDropin.ApplyDropin(stepCtx, adapters.UnitRef{Name: target.Unit.Name}, *spec)
+		callCtx, err := confirmed(0)
+		if err != nil {
+			return err
+		}
+		result, err := e.options.SystemdDropin.ApplyDropin(callCtx, adapters.UnitRef{Name: target.Unit.Name}, *spec)
 		if result.Name != "" {
 			target.DropinApplied = &result
 		}
@@ -646,6 +695,32 @@ func (e *operationExecutor) runStep(ctx context.Context, binding adapters.Operat
 	default:
 		return fmt.Errorf("%w: %s", adapters.ErrDenied, operation)
 	}
+}
+
+// confirmationRequestForBinding builds the exact write identity for one adapter call.
+func confirmationRequestForBinding(binding adapters.OperationBinding, operation string, subOperation int64, resourceIDs []string) WriteConfirmationRequest {
+	parametersHash := ""
+	for _, step := range binding.Plan.Steps {
+		if step.StepID == binding.StepID {
+			parametersHash = step.ParametersHash
+			break
+		}
+	}
+	return WriteConfirmationRequest{
+		StepID:            binding.StepID,
+		SubOperation:      subOperation,
+		Operation:         operation,
+		ParametersHash:    parametersHash,
+		PlanBindingDigest: binding.Plan.BindingDigest,
+		ResourceIDs:       append([]string(nil), resourceIDs...),
+	}
+}
+
+// isWriteConfirmationError reports whether a call failed before reaching a host adapter.
+func isWriteConfirmationError(err error) bool {
+	return errors.Is(err, ErrWriteConfirmationRequired) ||
+		errors.Is(err, ErrWriteConfirmationRefused) ||
+		errors.Is(err, ErrWriteConfirmationExpired)
 }
 
 // verifyTarget reads the target's state again and returns the bounded observed summary.
@@ -1030,6 +1105,12 @@ func unitFileStateMatches(actual, expected string) bool {
 
 func operationFailureReason(err error) string {
 	switch {
+	case errors.Is(err, ErrWriteConfirmationRequired):
+		return "write_confirmation_required"
+	case errors.Is(err, ErrWriteConfirmationExpired):
+		return "write_confirmation_expired"
+	case errors.Is(err, ErrWriteConfirmationRefused):
+		return "write_confirmation_refused"
 	case errors.Is(err, adapters.ErrTargetNotFound):
 		return "target_not_found"
 	case errors.Is(err, adapters.ErrDenied):

@@ -99,3 +99,72 @@ func validNonceDigest(key string) bool {
 	_, err := hex.DecodeString(key)
 	return err == nil
 }
+
+// reserveConfirmation consumes one Control Plane write confirmation before the accepted audit.
+//
+// It uses its own root-owned directory so log rotation cannot erase it, flushes the marker and
+// parent directory, and never prunes a consumed confirmation id: a replay with the same id is
+// refused forever even if a caller presents a different expiry or fresh nonce. The directory is
+// bounded; reaching the bound fails closed rather than evicting a consumed id.
+func (j *Journal) reserveConfirmation(confirmationID, bindingDigest string, expires, _ time.Time) error {
+	if strings.TrimSpace(confirmationID) == "" || len(confirmationID) > protocol.MaxIdentifierLength ||
+		!strings.HasPrefix(bindingDigest, "sha256:") || len(bindingDigest) != len("sha256:")+64 {
+		return protocol.ErrAuditUnavailable
+	}
+	sum := sha256.Sum256([]byte("confirmation\x00" + confirmationID))
+	key := hex.EncodeToString(sum[:])
+	path := j.path + ".confirmations"
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return protocol.ErrAuditUnavailable
+	}
+	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return protocol.ErrAuditUnavailable
+	}
+	defer func() { _ = dir.Close() }()
+	fd := int(dir.Fd())
+	var stat unix.Stat_t
+	if unix.Fstat(fd, &stat) != nil || int(stat.Uid) != os.Geteuid() || stat.Mode&0o777 != 0o700 {
+		return protocol.ErrAuditUnavailable
+	}
+	if unix.Flock(fd, unix.LOCK_EX) != nil {
+		return protocol.ErrAuditUnavailable
+	}
+	parent, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return protocol.ErrAuditUnavailable
+	}
+	err = parent.Sync()
+	if closeErr := parent.Close(); err != nil || closeErr != nil {
+		return protocol.ErrAuditUnavailable
+	}
+	entries, err := dir.ReadDir(maxNonceEntries + 1)
+	if (err != nil && !errors.Is(err, io.EOF)) || len(entries) > maxNonceEntries {
+		return protocol.ErrAuditUnavailable
+	}
+	for _, entry := range entries {
+		entryKey, stamp, ok := strings.Cut(entry.Name(), ".")
+		if !ok || !validNonceDigest(entryKey) || !entry.Type().IsRegular() {
+			return protocol.ErrAuditUnavailable
+		}
+		if _, err := strconv.ParseInt(stamp, 10, 64); err != nil {
+			return protocol.ErrAuditUnavailable
+		}
+		if entryKey == key {
+			return protocol.ErrConfirmationReplayed
+		}
+	}
+	if len(entries) >= maxNonceEntries {
+		return protocol.ErrBusy
+	}
+	name := key + "." + strconv.FormatInt(expires.Add(protocol.MaxClockSkew).UnixNano(), 10)
+	marker, err := unix.Openat(fd, name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return protocol.ErrAuditUnavailable
+	}
+	err = unix.Fsync(marker)
+	if closeErr := unix.Close(marker); err != nil || closeErr != nil || dir.Sync() != nil {
+		return protocol.ErrAuditUnavailable
+	}
+	return nil
+}

@@ -281,6 +281,81 @@ CREATE TABLE IF NOT EXISTS agent_compose_snapshot (
 CREATE INDEX IF NOT EXISTS agent_compose_snapshot_history
     ON agent_compose_snapshot (node_id, project, captured_at DESC, digest DESC);
 `,
+	// Level 12 (Issue #291): durable local write-confirmation state.
+	//
+	// Every host write records its request before the Agent asks the Control Plane for a permit
+	// and records the permit before any privileged helper call. The primary key is the same
+	// fixed write identity the Control Plane binds, and the triggers stop a later write from
+	// rewriting the request identity or a terminal decision.
+	`
+CREATE TABLE IF NOT EXISTS agent_task_write (
+    task_id                     TEXT    NOT NULL,
+    attempt                     INTEGER NOT NULL CHECK (attempt > 0),
+    step_id                     TEXT    NOT NULL,
+    sub_operation               INTEGER NOT NULL CHECK (sub_operation >= 0),
+    operation                   TEXT    NOT NULL,
+    parameters_hash             TEXT    NOT NULL,
+    plan_fingerprint            TEXT    NOT NULL,
+    plan_binding_digest         TEXT    NOT NULL,
+    resource_ids_json           TEXT    NOT NULL
+        CHECK (json_valid(resource_ids_json) AND json_type(resource_ids_json) = 'array'),
+    state                       TEXT    NOT NULL
+        CHECK (state IN ('requested', 'confirmed', 'refused')),
+    confirmation_id             TEXT,
+    confirmation_binding_digest TEXT,
+    confirmation_expires_at     TEXT,
+    confirmation_audit_id       TEXT,
+    failure_reason              TEXT,
+    requested_at                TEXT    NOT NULL,
+    updated_at                  TEXT    NOT NULL,
+    PRIMARY KEY (task_id, attempt, step_id, sub_operation),
+    CHECK (length(task_id) BETWEEN 1 AND 128),
+    CHECK (length(step_id) BETWEEN 1 AND 128),
+    CHECK (length(operation) BETWEEN 1 AND 128),
+    CHECK (length(parameters_hash) BETWEEN 1 AND 256),
+    CHECK (length(plan_fingerprint) BETWEEN 1 AND 256),
+    CHECK (length(plan_binding_digest) BETWEEN 1 AND 256),
+    CHECK (length(requested_at) >= 20 AND substr(requested_at, -1) = 'Z'),
+    CHECK (length(updated_at) >= 20 AND substr(updated_at, -1) = 'Z'),
+    CHECK (confirmation_expires_at IS NULL OR
+        (length(confirmation_expires_at) >= 20 AND substr(confirmation_expires_at, -1) = 'Z')),
+    CHECK ((state = 'confirmed') = (confirmation_id IS NOT NULL AND
+        confirmation_binding_digest IS NOT NULL AND confirmation_expires_at IS NOT NULL AND
+        confirmation_audit_id IS NOT NULL)),
+    CHECK (state <> 'refused' OR failure_reason IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS agent_task_write_state
+    ON agent_task_write (state, updated_at);
+
+CREATE TRIGGER IF NOT EXISTS agent_task_write_identity_immutable
+BEFORE UPDATE OF task_id, attempt, step_id, sub_operation, operation, parameters_hash,
+    plan_fingerprint, plan_binding_digest, resource_ids_json ON agent_task_write
+BEGIN
+    SELECT RAISE(ABORT, 'agent_task_write identity is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS agent_task_write_terminal
+BEFORE UPDATE OF state ON agent_task_write
+WHEN OLD.state <> 'requested'
+BEGIN
+    SELECT RAISE(ABORT, 'agent_task_write is terminal once confirmed or refused');
+END;
+
+CREATE TRIGGER IF NOT EXISTS agent_task_write_confirmation_immutable
+BEFORE UPDATE OF confirmation_id, confirmation_binding_digest, confirmation_expires_at,
+    confirmation_audit_id, failure_reason ON agent_task_write
+WHEN OLD.state <> 'requested'
+BEGIN
+    SELECT RAISE(ABORT, 'agent_task_write decision is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS agent_task_write_no_delete
+BEFORE DELETE ON agent_task_write
+BEGIN
+    SELECT RAISE(ABORT, 'agent_task_write is append-only');
+END;
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

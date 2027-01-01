@@ -235,6 +235,21 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 		t.Fatalf("bind the plan: %v", err)
 	}
 	plan.PlanBindingDigest = bindingDigest
+	confirmation := &adapters.WriteConfirmation{
+		ConfirmationID: "confirmation-1", Attempt: 1, SubOperation: 0,
+		ResourceIDs: []string{resourceID}, ExpiresAt: time.Now().UTC().Add(time.Minute),
+		AuditID: "audit-confirm-1",
+	}
+	confirmationBinding, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: "task-1", Attempt: 1, StepID: "target-1", SubOperation: 0, AgentID: "agent-1",
+		Operation: domain.OperationSystemdRestart, ParametersHash: parametersHash,
+		PlanFingerprint: bindingDigest, PlanBindingDigest: bindingDigest,
+		ResourceIDs: []string{resourceID},
+	})
+	if err != nil {
+		t.Fatalf("hash confirmation binding: %v", err)
+	}
+	confirmation.BindingDigest = confirmationBinding
 	ctx := adapters.WithOperationBinding(context.Background(), adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
@@ -253,6 +268,7 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 				ParametersHash: parametersHash,
 			}},
 		},
+		Confirmation: confirmation,
 	})
 	if err := unit.RestartUnit(ctx, adapters.UnitRef{Name: "nginx.service"}); err != nil {
 		t.Fatalf("restart through the helper: %v", err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -653,7 +654,7 @@ func TestApprovedPlanReachesTheAgentExecutorAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	result, steps := executor.Execute(h.ctx, generatedTaskFromDomain(t, *claim.Task), nil)
+	result, steps := executor.Execute(agent.WithWriteConfirmationGate(h.ctx, opsTestGate{}), generatedTaskFromDomain(t, *claim.Task), nil)
 	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
 		t.Fatalf("executor outcome = %s (%+v)", result.Outcome, result.ExitSummary)
 	}
@@ -920,7 +921,7 @@ func TestAdministrativeSystemdVerbReachesTheAgentExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	execution, steps := executor.Execute(h.ctx, generatedTaskFromDomain(t, *claim.Task), nil)
+	execution, steps := executor.Execute(agent.WithWriteConfirmationGate(h.ctx, opsTestGate{}), generatedTaskFromDomain(t, *claim.Task), nil)
 	if execution.Outcome != string(domain.TaskOutcomeSucceeded) {
 		t.Fatalf("outcome = %s (%+v)", execution.Outcome, execution.ExitSummary)
 	}
@@ -945,4 +946,15 @@ func TestAdministrativeSystemdVerbReachesTheAgentExecutor(t *testing.T) {
 	if stored.ID != executed.Value.ID {
 		t.Fatalf("task id = %s, want %s", stored.ID, executed.Value.ID)
 	}
+}
+
+// opsTestGate grants the executor a syntactically complete permit; no privileged helper is used.
+type opsTestGate struct{}
+
+func (opsTestGate) ConfirmWrite(_ context.Context, request agent.WriteConfirmationRequest) (adapters.WriteConfirmation, error) {
+	return adapters.WriteConfirmation{
+		ConfirmationID: "test-confirmation", BindingDigest: "sha256:" + strings.Repeat("a", 64),
+		ExpiresAt: time.Now().UTC().Add(time.Minute), AuditID: "audit-test",
+		Attempt: 1, SubOperation: request.SubOperation, ResourceIDs: request.ResourceIDs,
+	}, nil
 }

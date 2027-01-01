@@ -8,6 +8,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -163,13 +166,44 @@ func approvalFor(operation, kind, id string) adapters.OperationBinding {
 		panic(err)
 	}
 	plan.PlanBindingDigest = binding
-	return adapters.OperationBinding{
+	approved := adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
 		PlanFingerprint: binding,
 		ResourceID:      resourceID,
 		Plan:            planBinding(plan),
 	}
+	return addTestConfirmation(approved, operation)
+}
+
+var confirmationSequence atomic.Uint64
+
+// addTestConfirmation attaches a valid single-use permit to one approved binding.
+func addTestConfirmation(binding adapters.OperationBinding, operation string) adapters.OperationBinding {
+	parametersHash, err := protocol.ParametersHash(binding.ResourceID)
+	if err != nil {
+		panic(err)
+	}
+	confirmation := &adapters.WriteConfirmation{
+		ConfirmationID: "confirmation-" + strconv.FormatUint(confirmationSequence.Add(1), 10),
+		Attempt:        1,
+		SubOperation:   0,
+		ResourceIDs:    []string{binding.ResourceID},
+		ExpiresAt:      time.Now().UTC().Add(2 * time.Minute),
+		AuditID:        "audit-1",
+	}
+	digest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: binding.TaskID, Attempt: confirmation.Attempt, StepID: binding.StepID,
+		SubOperation: confirmation.SubOperation, AgentID: "agent-1", Operation: operation,
+		ParametersHash: parametersHash, PlanFingerprint: binding.PlanFingerprint,
+		PlanBindingDigest: binding.Plan.BindingDigest, ResourceIDs: confirmation.ResourceIDs,
+	})
+	if err != nil {
+		panic(err)
+	}
+	confirmation.BindingDigest = digest
+	binding.Confirmation = confirmation
+	return binding
 }
 
 // bindingFor returns the approved binding for the test unit.
@@ -289,6 +323,7 @@ func TestHelperClientSignsTheBoundRequest(t *testing.T) {
 	binding := approvalFor("docker.container.restart", "container", "app-1")
 	binding.TaskID = "task-9"
 	binding.StepID = "target-3"
+	binding = addTestConfirmation(binding, "docker.container.restart")
 	ctx := adapters.WithOperationBinding(context.Background(), binding)
 	if err := client.RestartContainer(ctx, adapters.ContainerRef{ID: "app-1"}); err != nil {
 		t.Fatalf("restart: %v", err)
@@ -330,6 +365,16 @@ func TestHelperClientSignsTheBoundRequest(t *testing.T) {
 	if captured.KeyFingerprint != key.Fingerprint {
 		t.Fatalf("key fingerprint = %q", captured.KeyFingerprint)
 	}
+	if captured.Attempt != binding.Confirmation.Attempt || captured.SubOperation != binding.Confirmation.SubOperation ||
+		len(captured.ResourceIDs) != 1 || captured.ResourceIDs[0] != binding.Confirmation.ResourceIDs[0] ||
+		captured.ConfirmationID != binding.Confirmation.ConfirmationID ||
+		captured.ConfirmationBindingDigest != binding.Confirmation.BindingDigest ||
+		captured.ConfirmationExpiresAt == "" {
+		t.Fatalf("confirmation binding not carried in the signed request: %+v", captured)
+	}
+	if err := captured.VerifyConfirmationBinding(); err != nil {
+		t.Fatalf("request confirmation binding does not verify: %v", err)
+	}
 	signature, err := base64.RawURLEncoding.DecodeString(captured.Signature)
 	if err != nil {
 		t.Fatalf("signature is not base64url: %v", err)
@@ -363,8 +408,10 @@ func TestHelperClientDescribeCarriesNoPlanBinding(t *testing.T) {
 	if captured.Operation != protocol.DescribeOperation {
 		t.Fatalf("operation = %q", captured.Operation)
 	}
-	if captured.TaskID != "" || captured.PlanFingerprint != "" || captured.Target.ID != "" {
-		t.Fatalf("the handshake carries a plan binding: %+v", captured)
+	if captured.TaskID != "" || captured.PlanFingerprint != "" || captured.Target.ID != "" ||
+		captured.Attempt != 0 || captured.SubOperation != 0 || len(captured.ResourceIDs) != 0 ||
+		captured.ConfirmationID != "" || captured.ConfirmationBindingDigest != "" || captured.ConfirmationExpiresAt != "" {
+		t.Fatalf("the handshake carries a plan or confirmation binding: %+v", captured)
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(captured.Signature)
 	if err != nil {
@@ -414,5 +461,44 @@ func TestHelperClientRefusesAMalformedAnswer(t *testing.T) {
 	err = client.RestartUnit(bindingFor(), adapters.UnitRef{Name: "nginx.service"})
 	if !errors.Is(err, adapters.ErrOperationUncertain) {
 		t.Fatalf("error = %v, want uncertain", err)
+	}
+}
+
+// TestHelperClientRequiresAValidWriteConfirmation proves a missing, expired or mismatched permit
+// is refused before anything is written to the helper socket.
+func TestHelperClientRequiresAValidWriteConfirmation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		mutate func(*adapters.OperationBinding)
+	}{
+		{name: "missing confirmation", mutate: func(binding *adapters.OperationBinding) {
+			binding.Confirmation = nil
+		}},
+		{name: "expired confirmation", mutate: func(binding *adapters.OperationBinding) {
+			binding.Confirmation.ExpiresAt = time.Now().UTC().Add(-time.Second)
+		}},
+		{name: "binding mismatch", mutate: func(binding *adapters.OperationBinding) {
+			binding.Confirmation.BindingDigest = "sha256:" + strings.Repeat("0", 64)
+		}},
+		{name: "resource set mismatch", mutate: func(binding *adapters.OperationBinding) {
+			binding.Confirmation.ResourceIDs = []string{"22222222-2222-5222-8222-222222222222"}
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			key := newKey(t)
+			client := newClient(t, filepath.Join(socketDir(t), "missing.sock"), key)
+			binding := approvalFor("systemd.unit.restart", "unit", "nginx.service")
+			testCase.mutate(&binding)
+			ctx := adapters.WithOperationBinding(context.Background(), binding)
+			err := client.RestartUnit(ctx, adapters.UnitRef{Name: "nginx.service"})
+			if !errors.Is(err, adapters.ErrDenied) {
+				t.Fatalf("error = %v, want denied", err)
+			}
+			if errors.Is(err, helperclient.ErrHelperUnavailable) {
+				t.Fatal("the client dialled before validating the write confirmation")
+			}
+		})
 	}
 }

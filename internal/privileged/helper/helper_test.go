@@ -234,13 +234,43 @@ func approval(t *testing.T, operation string, kind protocol.TargetKind, id strin
 		resourceID = resourceid.Container("node-1", id)
 	}
 	plan, fingerprint := planProjection(t, operation, resourceID, "")
-	return adapters.OperationBinding{
+	binding := adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
 		PlanFingerprint: fingerprint,
 		ResourceID:      resourceID,
 		Plan:            planBinding(plan),
 	}
+	binding.Confirmation = testWriteConfirmation(t, binding, operation, 1)
+	return binding
+}
+
+// testWriteConfirmation builds a valid permit for one helper test binding.
+func testWriteConfirmation(t *testing.T, binding adapters.OperationBinding, operation string, attempt int64) *adapters.WriteConfirmation {
+	t.Helper()
+	parametersHash, err := protocol.ParametersHash(binding.ResourceID)
+	if err != nil {
+		t.Fatalf("hash confirmation parameters: %v", err)
+	}
+	confirmation := &adapters.WriteConfirmation{
+		ConfirmationID: "confirmation-" + uniqueNonce(),
+		Attempt:        attempt,
+		SubOperation:   0,
+		ResourceIDs:    []string{binding.ResourceID},
+		ExpiresAt:      time.Now().UTC().Add(2 * time.Minute),
+		AuditID:        "audit-1",
+	}
+	digest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: binding.TaskID, Attempt: confirmation.Attempt, StepID: binding.StepID,
+		SubOperation: confirmation.SubOperation, AgentID: "agent-1", Operation: operation,
+		ParametersHash: parametersHash, PlanFingerprint: binding.PlanFingerprint,
+		PlanBindingDigest: binding.Plan.BindingDigest, ResourceIDs: confirmation.ResourceIDs,
+	})
+	if err != nil {
+		t.Fatalf("hash confirmation binding: %v", err)
+	}
+	confirmation.BindingDigest = digest
+	return confirmation
 }
 
 // unitContext attaches the approved binding for one unit operation on the fixture unit.
@@ -316,25 +346,44 @@ func (f *fixture) request(t *testing.T, mutate func(*protocol.Request)) protocol
 	}
 	plan, fingerprint := planProjection(t, domain.OperationSystemdRestart, resourceID, parametersHash)
 	request := protocol.Request{
-		Version:         protocol.Version,
-		RequestID:       "request-1",
-		AgentID:         "agent-1",
-		NodeID:          "node-1",
-		TaskID:          "task-1",
-		StepID:          "target-1",
-		Operation:       domain.OperationSystemdRestart,
-		Target:          protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: unit, ResourceID: resourceID},
-		Plan:            plan,
-		ParametersHash:  parametersHash,
-		PlanFingerprint: fingerprint,
-		IssuedAt:        now.Format(time.RFC3339Nano),
-		NotBefore:       now.Format(time.RFC3339Nano),
-		ExpiresAt:       now.Add(time.Minute).Format(time.RFC3339Nano),
-		Nonce:           uniqueNonce(),
-		KeyFingerprint:  f.key.Fingerprint,
+		Version:               protocol.Version,
+		RequestID:             "request-1",
+		AgentID:               "agent-1",
+		NodeID:                "node-1",
+		TaskID:                "task-1",
+		StepID:                "target-1",
+		Attempt:               1,
+		SubOperation:          0,
+		ConfirmationID:        "confirmation-" + uniqueNonce(),
+		ConfirmationExpiresAt: now.Add(2 * time.Minute).Format(time.RFC3339Nano),
+		Operation:             domain.OperationSystemdRestart,
+		Target:                protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: unit, ResourceID: resourceID},
+		Plan:                  plan,
+		ParametersHash:        parametersHash,
+		PlanFingerprint:       fingerprint,
+		IssuedAt:              now.Format(time.RFC3339Nano),
+		NotBefore:             now.Format(time.RFC3339Nano),
+		ExpiresAt:             now.Add(time.Minute).Format(time.RFC3339Nano),
+		Nonce:                 uniqueNonce(),
+		KeyFingerprint:        f.key.Fingerprint,
 	}
 	if mutate != nil {
 		mutate(&request)
+	}
+	if len(request.ResourceIDs) == 0 {
+		request.ResourceIDs = []string{request.Target.ResourceID}
+	}
+	if request.ConfirmationBindingDigest == "" {
+		bindingDigest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+			TaskID: request.TaskID, Attempt: request.Attempt, StepID: request.StepID,
+			SubOperation: request.SubOperation, AgentID: request.AgentID, Operation: request.Operation,
+			ParametersHash: request.ParametersHash, PlanFingerprint: request.PlanFingerprint,
+			PlanBindingDigest: request.Plan.PlanBindingDigest, ResourceIDs: request.ResourceIDs,
+		})
+		if err != nil {
+			t.Fatalf("hash confirmation binding: %v", err)
+		}
+		request.ConfirmationBindingDigest = bindingDigest
 	}
 	f.sign(t, &request)
 	return request
@@ -1130,8 +1179,10 @@ func TestHelperRefusesAnUnsafeConfiguration(t *testing.T) {
 }
 
 // dropinBinding builds the approved binding and envelope for one drop-in apply.
-func dropinBinding(t *testing.T, name, content string) (adapters.OperationBinding, adapters.DropinSpec) {
+func dropinBinding(t *testing.T) (adapters.OperationBinding, adapters.DropinSpec) {
 	t.Helper()
+	const name = "10-fleetops.conf"
+	const content = "[Service]\nRestart=always\n"
 	resourceID := resourceid.Unit("node-1", "nginx.service")
 	sum := sha256.Sum256([]byte(content))
 	revision := "sha256:" + hex.EncodeToString(sum[:])
@@ -1146,6 +1197,22 @@ func dropinBinding(t *testing.T, name, content string) (adapters.OperationBindin
 		ResourceID: resourceID, Plan: planBinding(plan),
 		Dropin: &adapters.DropinSpec{Name: name, Content: []byte(content), Revision: revision, Before: "absent"},
 	}
+	confirmation := &adapters.WriteConfirmation{
+		ConfirmationID: "confirmation-" + uniqueNonce(), Attempt: 1, SubOperation: 0,
+		ResourceIDs: []string{resourceID}, ExpiresAt: time.Now().UTC().Add(2 * time.Minute),
+		AuditID: "audit-1",
+	}
+	digest, digestErr := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: binding.TaskID, Attempt: 1, StepID: binding.StepID, SubOperation: 0,
+		AgentID: "agent-1", Operation: domain.OperationSystemdDropinApply, ParametersHash: hash,
+		PlanFingerprint: fingerprint, PlanBindingDigest: binding.Plan.BindingDigest,
+		ResourceIDs: confirmation.ResourceIDs,
+	})
+	if digestErr != nil {
+		t.Fatalf("hash drop-in confirmation: %v", digestErr)
+	}
+	confirmation.BindingDigest = digest
+	binding.Confirmation = confirmation
 	return binding, *binding.Dropin
 }
 
@@ -1154,7 +1221,7 @@ func dropinBinding(t *testing.T, name, content string) (adapters.OperationBindin
 // content.
 func TestHelperAppliesAnApprovedDropinThroughTheFixedSurface(t *testing.T) {
 	f := newFixture(t, nil)
-	binding, spec := dropinBinding(t, "10-fleetops.conf", "[Service]\nRestart=always\n")
+	binding, spec := dropinBinding(t)
 	result, err := f.client.ApplyDropin(adapters.WithOperationBinding(context.Background(), binding),
 		adapters.UnitRef{Name: "nginx.service"}, spec)
 	if err != nil {
@@ -1181,7 +1248,7 @@ func TestHelperAppliesAnApprovedDropinThroughTheFixedSurface(t *testing.T) {
 // request is built, so a path never reaches the privileged process.
 func TestHelperClientRefusesAPathShapedDropinName(t *testing.T) {
 	f := newFixture(t, nil)
-	binding, spec := dropinBinding(t, "10-fleetops.conf", "[Service]\nRestart=always\n")
+	binding, spec := dropinBinding(t)
 	spec.Name = "../evil.conf"
 	_, err := f.client.ApplyDropin(adapters.WithOperationBinding(context.Background(), binding),
 		adapters.UnitRef{Name: "nginx.service"}, spec)
@@ -1206,7 +1273,7 @@ func TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary(t *testing.T) {
 		t.Fatalf("build the privileged node host: %v", err)
 	}
 	f := newFixture(t, func(config *helper.Config) { config.Host = host })
-	binding, spec := dropinBinding(t, "10-fleetops.conf", "[Service]\nRestart=always\n")
+	binding, spec := dropinBinding(t)
 	ctx := adapters.WithOperationBinding(context.Background(), binding)
 	unit := adapters.UnitRef{Name: "nginx.service"}
 
@@ -1225,12 +1292,98 @@ func TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary(t *testing.T) {
 	}
 
 	fake.DropinErr = adapters.ErrDropinUncertain
-	if _, err := f.client.ApplyDropin(ctx, unit, spec); !errors.Is(err, adapters.ErrOperationUncertain) {
+	secondBinding, _ := dropinBinding(t)
+	secondCtx := adapters.WithOperationBinding(context.Background(), secondBinding)
+	if _, err := f.client.ApplyDropin(secondCtx, unit, spec); !errors.Is(err, adapters.ErrOperationUncertain) {
 		t.Fatalf("uncertain apply err = %v, want ErrOperationUncertain", err)
 	}
 	records = f.audit.Records()
 	last = records[len(records)-1]
 	if last.Outcome != protocol.StatusUncertain {
 		t.Fatalf("uncertain audit = %+v, want uncertain", last)
+	}
+}
+
+// TestHelperConsumesEachWriteConfirmationOnce proves a confirmation cannot be reused for a second
+// invocation, even with a fresh nonce and signature, and that the refusal reaches the journal.
+func TestHelperConsumesEachWriteConfirmationOnce(t *testing.T) {
+	f := newFixture(t, nil)
+	original := f.request(t, nil)
+	if response := f.send(t, original); response.Status != protocol.StatusOK || response.ReasonCode != "" {
+		t.Fatalf("first execution: status=%s reason=%s", response.Status, response.ReasonCode)
+	}
+	replay := original
+	replay.RequestID = "request-replay"
+	replay.Nonce = uniqueNonce()
+	f.sign(t, &replay)
+	response := f.send(t, replay)
+	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonConfirmationReplayed {
+		t.Fatalf("confirmation replay: status=%s reason=%s", response.Status, response.ReasonCode)
+	}
+	if calls := f.host.Calls(); len(calls) != 1 {
+		t.Fatalf("host calls = %v, want exactly one", calls)
+	}
+	records := f.audit.Records()
+	if len(records) < 3 {
+		t.Fatalf("audit records = %d, want accepted, result and replay denial", len(records))
+	}
+	last := records[len(records)-1]
+	if last.ConfirmationID != original.ConfirmationID ||
+		last.ConfirmationBindingDigest != original.ConfirmationBindingDigest ||
+		last.ConfirmationExpiresAt != original.ConfirmationExpiresAt ||
+		last.Attempt != original.Attempt || last.SubOperation != original.SubOperation ||
+		last.ReasonCode != protocol.ReasonConfirmationReplayed {
+		t.Fatalf("replay audit record = %+v", last)
+	}
+	for _, record := range records[:2] {
+		if record.ConfirmationID != original.ConfirmationID ||
+			record.ConfirmationBindingDigest != original.ConfirmationBindingDigest ||
+			record.Attempt != original.Attempt || record.SubOperation != original.SubOperation {
+			t.Fatalf("accepted/result audit lost confirmation correlation: %+v", record)
+		}
+	}
+}
+
+func TestHelperRefusesMalformedExpiredAndMismatchedConfirmation(t *testing.T) {
+	f := newFixture(t, nil)
+	cases := []struct {
+		name   string
+		mutate func(*protocol.Request)
+		reason string
+	}{
+		{name: "missing confirmation id", mutate: func(r *protocol.Request) { r.ConfirmationID = "" },
+			reason: protocol.ReasonConfirmationInvalid},
+		{name: "malformed confirmation binding", mutate: func(r *protocol.Request) {
+			r.ConfirmationBindingDigest = "not-a-digest"
+		}, reason: protocol.ReasonConfirmationInvalid},
+		{name: "expired confirmation", mutate: func(r *protocol.Request) {
+			now := time.Now().UTC()
+			r.IssuedAt = now.Add(-time.Minute).Format(time.RFC3339Nano)
+			r.NotBefore = now.Add(-time.Minute).Format(time.RFC3339Nano)
+			r.ExpiresAt = now.Add(-10 * time.Second).Format(time.RFC3339Nano)
+			r.ConfirmationExpiresAt = now.Add(-5 * time.Second).Format(time.RFC3339Nano)
+		}, reason: protocol.ReasonConfirmationExpired},
+		{name: "confirmation outlived by request", mutate: func(r *protocol.Request) {
+			now := time.Now().UTC()
+			r.IssuedAt = now.Format(time.RFC3339Nano)
+			r.NotBefore = now.Format(time.RFC3339Nano)
+			r.ExpiresAt = now.Add(90 * time.Second).Format(time.RFC3339Nano)
+			r.ConfirmationExpiresAt = now.Add(60 * time.Second).Format(time.RFC3339Nano)
+		}, reason: protocol.ReasonConfirmationInvalid},
+		{name: "confirmation binding mismatch", mutate: func(r *protocol.Request) {
+			r.ConfirmationBindingDigest = "sha256:" + strings.Repeat("0", 64)
+		}, reason: protocol.ReasonConfirmationMismatch},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			request := f.request(t, testCase.mutate)
+			response := f.send(t, request)
+			if response.Status != protocol.StatusDenied || response.ReasonCode != testCase.reason {
+				t.Fatalf("status=%s reason=%s, want denied/%s", response.Status, response.ReasonCode, testCase.reason)
+			}
+		})
+	}
+	if calls := f.host.Calls(); len(calls) != 0 {
+		t.Fatalf("malformed confirmation reached the host: %v", calls)
 	}
 }

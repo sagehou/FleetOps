@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/sagehou/FleetOps/internal/privileged/protocol"
 )
 
 // Audit journal.
@@ -37,14 +39,19 @@ type AuditRecord struct {
 	ReasonCode string `json:"reason_code,omitempty"`
 	Detail     string `json:"detail,omitempty"`
 	// RequestID is the caller's correlation id; TaskID and StepID identify the approved work.
-	RequestID          string `json:"request_id,omitempty"`
-	TaskID             string `json:"task_id,omitempty"`
-	StepID             string `json:"step_id,omitempty"`
-	PlanFingerprint    string `json:"plan_fingerprint,omitempty"`
-	PlanBindingDigest  string `json:"plan_binding_digest,omitempty"`
-	ImpactDigest       string `json:"impact_digest,omitempty"`
-	ImpactGraphVersion string `json:"impact_graph_version,omitempty"`
-	ParametersHash     string `json:"parameters_hash,omitempty"`
+	RequestID                 string `json:"request_id,omitempty"`
+	TaskID                    string `json:"task_id,omitempty"`
+	StepID                    string `json:"step_id,omitempty"`
+	Attempt                   int64  `json:"attempt,omitempty"`
+	SubOperation              int64  `json:"sub_operation"`
+	ConfirmationID            string `json:"confirmation_id,omitempty"`
+	ConfirmationBindingDigest string `json:"confirmation_binding_digest,omitempty"`
+	ConfirmationExpiresAt     string `json:"confirmation_expires_at,omitempty"`
+	PlanFingerprint           string `json:"plan_fingerprint,omitempty"`
+	PlanBindingDigest         string `json:"plan_binding_digest,omitempty"`
+	ImpactDigest              string `json:"impact_digest,omitempty"`
+	ImpactGraphVersion        string `json:"impact_graph_version,omitempty"`
+	ParametersHash            string `json:"parameters_hash,omitempty"`
 	// Caller identity: the kernel-attested peer plus the signed Agent identity.
 	PeerUID   uint32 `json:"peer_uid"`
 	PeerGID   uint32 `json:"peer_gid"`
@@ -79,6 +86,9 @@ type AuditRecord struct {
 type AuditSink interface {
 	// Wrapping a journal must preserve its restart protection.
 	reserveInvocation(digest string, expires, now time.Time) error
+	// reserveConfirmation persists consumption of one single-use write confirmation before any
+	// host call, independent of log rotation and process restart.
+	reserveConfirmation(confirmationID, bindingDigest string, expires, now time.Time) error
 	Record(ctx context.Context, record AuditRecord) error
 }
 
@@ -208,8 +218,9 @@ func (j *Journal) Close() error {
 
 // MemoryAudit is an in-memory audit sink for tests.
 type MemoryAudit struct {
-	mu      sync.Mutex
-	records []AuditRecord
+	mu            sync.Mutex
+	records       []AuditRecord
+	confirmations map[string]time.Time
 	// Err, when set, is returned by every Record call. It is how a test proves that an
 	// unfinishable audit record prevents the operation.
 	Err error
@@ -219,6 +230,23 @@ var _ AuditSink = (*MemoryAudit)(nil)
 
 // MemoryAudit is test-only. The server still checks its in-memory nonce cache.
 func (*MemoryAudit) reserveInvocation(string, time.Time, time.Time) error { return nil }
+
+// reserveConfirmation tracks consumed confirmation ids for in-memory helper tests.
+func (m *MemoryAudit) reserveConfirmation(confirmationID, bindingDigest string, expires, _ time.Time) error {
+	if confirmationID == "" || bindingDigest == "" {
+		return protocol.ErrAuditUnavailable
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.confirmations == nil {
+		m.confirmations = make(map[string]time.Time)
+	}
+	if _, exists := m.confirmations[confirmationID]; exists {
+		return protocol.ErrConfirmationReplayed
+	}
+	m.confirmations[confirmationID] = expires
+	return nil
+}
 
 // Record appends one record.
 func (m *MemoryAudit) Record(_ context.Context, record AuditRecord) error {

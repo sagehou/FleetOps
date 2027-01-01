@@ -319,7 +319,7 @@ func newPackageExecutor(t *testing.T, host *fakeUpgradeHost, mutate func(*agent.
 	if err != nil {
 		t.Fatalf("build package executor: %v", err)
 	}
-	return executor
+	return withTestConfirmation(executor)
 }
 
 // mustParseInstant parses a fixture instant.

@@ -97,6 +97,9 @@ type TaskLoopOptions struct {
 	// running task back to the same Agent after a restart, and only the local record can say
 	// whether this process already began the side effect.
 	Attempts state.TaskAttemptStore
+	// Writes is the local durable write-confirmation ledger. Without it every executor write
+	// fails closed because no permit can be persisted before the helper call.
+	Writes state.TaskWriteStore
 	// ConfigRevision is recorded with each local attempt for diagnostics. It is not a security
 	// boundary; the Control Plane authorizes every claim independently.
 	ConfigRevision int64
@@ -320,6 +323,16 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task, revision in
 		cancelExec()
 	}
 	progress := l.progressReporter(task, attempt.Attempt, logger, noteUnsafeLease, noteStopRequested)
+	execCtx = WithWriteConfirmationGate(execCtx, &writeConfirmationSession{
+		client:        l.options.Client,
+		writes:        l.options.Writes,
+		agentID:       l.options.AgentID,
+		task:          task,
+		attempt:       attempt.Attempt,
+		now:           l.options.Now,
+		logger:        logger,
+		onUnsafeLease: noteUnsafeLease,
+	})
 
 	done := make(chan taskExecution, 1)
 	exited := make(chan struct{})
@@ -691,6 +704,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active fu
 		AgentID:         identity.AgentIdentityID,
 		PollWaitSeconds: wait,
 		Attempts:        state.NewTaskStore(db),
+		Writes:          state.NewTaskWriteStore(db),
 		Logger:          options.Logger,
 		Now:             options.Now,
 	})

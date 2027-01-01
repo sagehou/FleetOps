@@ -38,8 +38,9 @@ const (
 	// interpreted: an upgraded helper and an old Agent must fail closed. Version 2 added the
 	// signed plan projection the helper re-binds instead of trusting a format; version 3 added the
 	// frozen impact digest and the plan binding digest it is bound through; version 4 added the
-	// administrative systemd verbs and the bounded drop-in content envelope.
-	Version = 4
+	// administrative systemd verbs and the bounded drop-in content envelope; version 5 requires
+	// the short-lived single-use Control Plane write confirmation bound to one fixed invocation.
+	Version = 5
 	// SigningContext is the ML-DSA domain-separation context for a helper request.
 	SigningContext = "fleetops-privileged-helper-v1"
 	// MaxRequestBytes bounds one request frame, header included.
@@ -207,6 +208,16 @@ type Request struct {
 	// TaskID and StepID bind the call to one approved task step.
 	TaskID string `json:"task_id"`
 	StepID string `json:"step_id"`
+	// Attempt and SubOperation identify the exact task attempt and fixed write index.
+	Attempt      int64 `json:"attempt"`
+	SubOperation int64 `json:"sub_operation"`
+	// ResourceIDs is the complete modified resource set the confirmation binds.
+	ResourceIDs []string `json:"resource_ids"`
+	// ConfirmationID, ConfirmationBindingDigest and ConfirmationExpiresAt are the short-lived
+	// single-use write permit issued by the Control Plane for this exact invocation.
+	ConfirmationID            string `json:"confirmation_id"`
+	ConfirmationBindingDigest string `json:"confirmation_binding_digest"`
+	ConfirmationExpiresAt     string `json:"confirmation_expires_at"`
 	// Operation is one catalogue name, never a command.
 	Operation string `json:"operation"`
 	// Target is the concrete object and the approved stable identity it must correspond to.
@@ -284,45 +295,57 @@ type DropinResult struct {
 // Field order is fixed by the struct declaration and every value is a string or an integer,
 // so encoding/json cannot introduce map ordering or float formatting differences.
 type canonicalRequest struct {
-	Version         int     `json:"version"`
-	RequestID       string  `json:"request_id"`
-	AgentID         string  `json:"agent_id"`
-	NodeID          string  `json:"node_id"`
-	TaskID          string  `json:"task_id"`
-	StepID          string  `json:"step_id"`
-	Operation       string  `json:"operation"`
-	Target          Target  `json:"target"`
-	Dropin          *Dropin `json:"dropin,omitempty"`
-	Plan            Plan    `json:"plan"`
-	ParametersHash  string  `json:"parameters_hash"`
-	PlanFingerprint string  `json:"plan_fingerprint"`
-	IssuedAt        string  `json:"issued_at"`
-	NotBefore       string  `json:"not_before"`
-	ExpiresAt       string  `json:"expires_at"`
-	Nonce           string  `json:"nonce"`
-	KeyFingerprint  string  `json:"key_fingerprint"`
+	Version                   int      `json:"version"`
+	RequestID                 string   `json:"request_id"`
+	AgentID                   string   `json:"agent_id"`
+	NodeID                    string   `json:"node_id"`
+	TaskID                    string   `json:"task_id"`
+	StepID                    string   `json:"step_id"`
+	Attempt                   int64    `json:"attempt"`
+	SubOperation              int64    `json:"sub_operation"`
+	ResourceIDs               []string `json:"resource_ids"`
+	ConfirmationID            string   `json:"confirmation_id"`
+	ConfirmationBindingDigest string   `json:"confirmation_binding_digest"`
+	ConfirmationExpiresAt     string   `json:"confirmation_expires_at"`
+	Operation                 string   `json:"operation"`
+	Target                    Target   `json:"target"`
+	Dropin                    *Dropin  `json:"dropin,omitempty"`
+	Plan                      Plan     `json:"plan"`
+	ParametersHash            string   `json:"parameters_hash"`
+	PlanFingerprint           string   `json:"plan_fingerprint"`
+	IssuedAt                  string   `json:"issued_at"`
+	NotBefore                 string   `json:"not_before"`
+	ExpiresAt                 string   `json:"expires_at"`
+	Nonce                     string   `json:"nonce"`
+	KeyFingerprint            string   `json:"key_fingerprint"`
 }
 
 // Canonical returns the deterministic bytes covered by the signature.
 func (r Request) Canonical() ([]byte, error) {
 	raw, err := json.Marshal(canonicalRequest{
-		Version:         r.Version,
-		RequestID:       r.RequestID,
-		AgentID:         r.AgentID,
-		NodeID:          r.NodeID,
-		TaskID:          r.TaskID,
-		StepID:          r.StepID,
-		Operation:       r.Operation,
-		Target:          r.Target,
-		Dropin:          r.Dropin,
-		Plan:            r.Plan,
-		ParametersHash:  r.ParametersHash,
-		PlanFingerprint: r.PlanFingerprint,
-		IssuedAt:        r.IssuedAt,
-		NotBefore:       r.NotBefore,
-		ExpiresAt:       r.ExpiresAt,
-		Nonce:           r.Nonce,
-		KeyFingerprint:  r.KeyFingerprint,
+		Version:                   r.Version,
+		RequestID:                 r.RequestID,
+		AgentID:                   r.AgentID,
+		NodeID:                    r.NodeID,
+		TaskID:                    r.TaskID,
+		StepID:                    r.StepID,
+		Attempt:                   r.Attempt,
+		SubOperation:              r.SubOperation,
+		ResourceIDs:               append([]string(nil), r.ResourceIDs...),
+		ConfirmationID:            r.ConfirmationID,
+		ConfirmationBindingDigest: r.ConfirmationBindingDigest,
+		ConfirmationExpiresAt:     r.ConfirmationExpiresAt,
+		Operation:                 r.Operation,
+		Target:                    r.Target,
+		Dropin:                    r.Dropin,
+		Plan:                      r.Plan,
+		ParametersHash:            r.ParametersHash,
+		PlanFingerprint:           r.PlanFingerprint,
+		IssuedAt:                  r.IssuedAt,
+		NotBefore:                 r.NotBefore,
+		ExpiresAt:                 r.ExpiresAt,
+		Nonce:                     r.Nonce,
+		KeyFingerprint:            r.KeyFingerprint,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode helper request: %w", err)
@@ -428,6 +451,36 @@ func (r Request) Validate(now time.Time) error {
 	if r.ParametersHash != expected {
 		return fmt.Errorf("%w: the digest does not cover the declared parameter schema", ErrParameterMismatch)
 	}
+	if r.Attempt < 1 {
+		return fmt.Errorf("%w: attempt must be positive", ErrConfirmationInvalid)
+	}
+	if r.SubOperation < 0 || r.SubOperation > 1_000_000 {
+		return fmt.Errorf("%w: sub_operation is outside the declared range", ErrConfirmationInvalid)
+	}
+	if len(r.ResourceIDs) == 0 || len(r.ResourceIDs) > 10 {
+		return fmt.Errorf("%w: between 1 and 10 resource ids are required", ErrConfirmationInvalid)
+	}
+	for index, id := range r.ResourceIDs {
+		if err := validateIdentifier("resource_id", id); err != nil {
+			return fmt.Errorf("%w: %w", ErrConfirmationInvalid, err)
+		}
+		if index > 0 && r.ResourceIDs[index-1] >= id {
+			return fmt.Errorf("%w: resource ids must be sorted and unique", ErrConfirmationInvalid)
+		}
+	}
+	if err := validateIdentifier("confirmation_id", r.ConfirmationID); err != nil {
+		return fmt.Errorf("%w: %w", ErrConfirmationInvalid, err)
+	}
+	if !fingerprintPattern.MatchString(r.ConfirmationBindingDigest) {
+		return fmt.Errorf("%w: confirmation_binding_digest must be a sha256 digest", ErrConfirmationInvalid)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.ConfirmationExpiresAt); err != nil {
+		return fmt.Errorf("%w: confirmation_expires_at: %w", ErrConfirmationInvalid, err)
+	}
+	if len(r.ResourceIDs) != 1 || r.ResourceIDs[0] != r.Target.ResourceID {
+		return fmt.Errorf("%w: the confirmation resource set must be exactly this target", ErrConfirmationMismatch)
+	}
+
 	return r.validateWindow(now)
 }
 
@@ -460,6 +513,16 @@ func (r Request) validateWindow(now time.Time) error {
 	if now.After(expires.Add(MaxClockSkew)) {
 		return fmt.Errorf("%w: the request has expired", ErrAuthorizationExpired)
 	}
+	confirmationExpires, err := time.Parse(time.RFC3339Nano, r.ConfirmationExpiresAt)
+	if err != nil {
+		return fmt.Errorf("%w: confirmation_expires_at: %w", ErrConfirmationInvalid, err)
+	}
+	if expires.After(confirmationExpires) {
+		return fmt.Errorf("%w: the request outlives its write confirmation", ErrConfirmationInvalid)
+	}
+	if !now.Before(confirmationExpires) {
+		return fmt.Errorf("%w: the write confirmation has expired", ErrConfirmationExpired)
+	}
 	return nil
 }
 
@@ -478,8 +541,10 @@ func (r Request) validateDescribeShape() error {
 	if r.Target.Kind != "" || r.Target.ID != "" || r.Target.ResourceID != "" {
 		return fmt.Errorf("%w: %s carries no target", ErrTargetInvalid, DescribeOperation)
 	}
-	if r.ParametersHash != "" || r.PlanFingerprint != "" || !r.Plan.Empty() || r.Dropin != nil {
-		return fmt.Errorf("%w: %s carries no plan binding", ErrParameterMismatch, DescribeOperation)
+	if r.ParametersHash != "" || r.PlanFingerprint != "" || !r.Plan.Empty() || r.Dropin != nil ||
+		r.Attempt != 0 || r.SubOperation != 0 || len(r.ResourceIDs) != 0 ||
+		r.ConfirmationID != "" || r.ConfirmationBindingDigest != "" || r.ConfirmationExpiresAt != "" {
+		return fmt.Errorf("%w: %s carries no plan or confirmation binding", ErrParameterMismatch, DescribeOperation)
 	}
 	return nil
 }
@@ -579,6 +644,50 @@ func validatePlanShape(r Request) error {
 	}
 	if !nodeFound || !targetFound {
 		return fmt.Errorf("%w: the plan does not cover this node and target", ErrPlanContentMismatch)
+	}
+	return nil
+}
+
+// ConfirmationExpiresAtTime returns the parsed write-confirmation expiry, or zero when invalid.
+func (r Request) ConfirmationExpiresAtTime() time.Time {
+	parsed, err := time.Parse(time.RFC3339Nano, r.ConfirmationExpiresAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
+}
+
+// VerifyConfirmationBinding recomputes the canonical single-use write permit binding.
+//
+// The helper cannot verify the Control Plane's signature on the permit; it can prove that the
+// permit the Agent presented is bound to exactly this task, attempt, step, fixed sub-operation,
+// operation, parameter hash, plan digests and resource set, so a permit cannot be replayed for a
+// different invocation.
+func (r Request) VerifyConfirmationBinding() error {
+	if r.Operation == DescribeOperation {
+		return nil
+	}
+	if len(r.ResourceIDs) != 1 || r.ResourceIDs[0] != r.Target.ResourceID {
+		return fmt.Errorf("%w: the confirmation resource set does not describe this target", ErrConfirmationMismatch)
+	}
+	expected, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID:            r.TaskID,
+		Attempt:           r.Attempt,
+		StepID:            r.StepID,
+		SubOperation:      r.SubOperation,
+		AgentID:           r.AgentID,
+		Operation:         r.Operation,
+		ParametersHash:    r.ParametersHash,
+		PlanFingerprint:   r.PlanFingerprint,
+		PlanBindingDigest: r.Plan.PlanBindingDigest,
+		ResourceIDs:       append([]string(nil), r.ResourceIDs...),
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrConfirmationMismatch, err)
+	}
+	if expected != r.ConfirmationBindingDigest {
+		return fmt.Errorf("%w: the confirmation binds %s, the request presented %s",
+			ErrConfirmationMismatch, expected, r.ConfirmationBindingDigest)
 	}
 	return nil
 }
@@ -971,6 +1080,14 @@ const (
 	// ReasonTimeout reports that the operation exceeded its deadline. The side effect may have
 	// landed, so the caller must treat it as unknown.
 	ReasonTimeout = "timeout"
+	// ReasonConfirmationInvalid reports a missing or malformed write confirmation.
+	ReasonConfirmationInvalid = "confirmation_invalid"
+	// ReasonConfirmationExpired reports a write confirmation that does not cover now.
+	ReasonConfirmationExpired = "confirmation_expired"
+	// ReasonConfirmationMismatch reports a confirmation that does not bind this exact invocation.
+	ReasonConfirmationMismatch = "confirmation_mismatch"
+	// ReasonConfirmationReplayed reports a confirmation that was already consumed.
+	ReasonConfirmationReplayed = "confirmation_replayed"
 	// ReasonOutputTooLarge reports a host result the helper refused to accept as complete.
 	ReasonOutputTooLarge = "output_too_large"
 	// ReasonInternalError reports an unexpected helper failure.
@@ -1003,6 +1120,14 @@ var (
 	ErrAuthorizationExpired = errors.New("helper authorization is not valid now")
 	// ErrNonceReplayed reports a nonce that was already accepted.
 	ErrNonceReplayed = errors.New("helper request nonce was already used")
+	// ErrConfirmationInvalid reports a malformed write confirmation.
+	ErrConfirmationInvalid = errors.New("helper write confirmation is malformed")
+	// ErrConfirmationExpired reports a write confirmation that does not cover now.
+	ErrConfirmationExpired = errors.New("helper write confirmation has expired")
+	// ErrConfirmationMismatch reports a confirmation bound to a different invocation.
+	ErrConfirmationMismatch = errors.New("helper write confirmation does not bind this request")
+	// ErrConfirmationReplayed reports a write confirmation already consumed.
+	ErrConfirmationReplayed = errors.New("helper write confirmation was already consumed")
 	// ErrCapabilityUnavailable reports a host adapter this helper does not have.
 	ErrCapabilityUnavailable = errors.New("helper capability is not available on this host")
 	// ErrBusy reports that the helper is at its concurrency bound.
@@ -1045,6 +1170,14 @@ func ReasonFor(err error) string {
 		return ReasonAuthorizationExpired
 	case errors.Is(err, ErrNonceReplayed):
 		return ReasonNonceReplayed
+	case errors.Is(err, ErrConfirmationInvalid):
+		return ReasonConfirmationInvalid
+	case errors.Is(err, ErrConfirmationExpired):
+		return ReasonConfirmationExpired
+	case errors.Is(err, ErrConfirmationMismatch):
+		return ReasonConfirmationMismatch
+	case errors.Is(err, ErrConfirmationReplayed):
+		return ReasonConfirmationReplayed
 	case errors.Is(err, ErrCapabilityUnavailable):
 		return ReasonCapabilityUnavailable
 	case errors.Is(err, ErrBusy):

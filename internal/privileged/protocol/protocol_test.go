@@ -33,24 +33,40 @@ func validRequest(t *testing.T) protocol.Request {
 	}
 	plan, fingerprint := testPlan(t, domain.OperationSystemdRestart, parametersHash)
 	now := time.Now().UTC()
+	confirmationExpires := now.Add(2 * time.Minute).Format(time.RFC3339Nano)
+	bindingDigest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: "task-1", Attempt: 1, StepID: "target-1", SubOperation: 0, AgentID: "agent-1",
+		Operation: domain.OperationSystemdRestart, ParametersHash: parametersHash,
+		PlanFingerprint: fingerprint, PlanBindingDigest: plan.PlanBindingDigest,
+		ResourceIDs: []string{testResourceID},
+	})
+	if err != nil {
+		t.Fatalf("hash confirmation binding: %v", err)
+	}
 	return protocol.Request{
-		Version:         protocol.Version,
-		RequestID:       "request-1",
-		AgentID:         "agent-1",
-		NodeID:          "node-1",
-		TaskID:          "task-1",
-		StepID:          "target-1",
-		Operation:       domain.OperationSystemdRestart,
-		Target:          protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: "nginx.service", ResourceID: testResourceID},
-		Plan:            plan,
-		ParametersHash:  parametersHash,
-		PlanFingerprint: fingerprint,
-		IssuedAt:        now.Format(time.RFC3339Nano),
-		NotBefore:       now.Format(time.RFC3339Nano),
-		ExpiresAt:       now.Add(time.Minute).Format(time.RFC3339Nano),
-		Nonce:           strings.Repeat("b", 32),
-		KeyFingerprint:  "sha256:" + strings.Repeat("c", 64),
-		Signature:       "c2ln",
+		Version:                   protocol.Version,
+		RequestID:                 "request-1",
+		AgentID:                   "agent-1",
+		NodeID:                    "node-1",
+		TaskID:                    "task-1",
+		StepID:                    "target-1",
+		Attempt:                   1,
+		SubOperation:              0,
+		ResourceIDs:               []string{testResourceID},
+		ConfirmationID:            "confirmation-1",
+		ConfirmationBindingDigest: bindingDigest,
+		ConfirmationExpiresAt:     confirmationExpires,
+		Operation:                 domain.OperationSystemdRestart,
+		Target:                    protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: "nginx.service", ResourceID: testResourceID},
+		Plan:                      plan,
+		ParametersHash:            parametersHash,
+		PlanFingerprint:           fingerprint,
+		IssuedAt:                  now.Format(time.RFC3339Nano),
+		NotBefore:                 now.Format(time.RFC3339Nano),
+		ExpiresAt:                 now.Add(time.Minute).Format(time.RFC3339Nano),
+		Nonce:                     strings.Repeat("b", 32),
+		KeyFingerprint:            "sha256:" + strings.Repeat("c", 64),
+		Signature:                 "c2ln",
 	}
 }
 
@@ -178,6 +194,8 @@ func TestHelperRequestValidationRejectsAnUnauthorizedDocument(t *testing.T) {
 		}, protocol.ErrOperationNotAllowed, protocol.ReasonOperationNotAllowed},
 		{"wrong version", func(r *protocol.Request) { r.Version = protocol.Version + 1 },
 			protocol.ErrUnsupportedVersion, protocol.ReasonProtocolVersion},
+		{"legacy version 4 is refused", func(r *protocol.Request) { r.Version = 4 },
+			protocol.ErrUnsupportedVersion, protocol.ReasonProtocolVersion},
 		{"empty task id", func(r *protocol.Request) { r.TaskID = "" }, nil, protocol.ReasonMalformed},
 		{"short nonce", func(r *protocol.Request) { r.Nonce = "short" }, nil, protocol.ReasonMalformed},
 		{"malformed plan fingerprint", func(r *protocol.Request) { r.PlanFingerprint = "plan-1" },
@@ -211,6 +229,24 @@ func TestHelperRequestValidationRejectsAnUnauthorizedDocument(t *testing.T) {
 		{"window longer than the ceiling", func(r *protocol.Request) {
 			r.ExpiresAt = now.Add(protocol.MaxValidity + time.Minute).Format(time.RFC3339Nano)
 		}, nil, protocol.ReasonMalformed},
+		{"missing confirmation id", func(r *protocol.Request) { r.ConfirmationID = "" },
+			protocol.ErrConfirmationInvalid, protocol.ReasonConfirmationInvalid},
+		{"missing resource ids", func(r *protocol.Request) { r.ResourceIDs = nil },
+			protocol.ErrConfirmationInvalid, protocol.ReasonConfirmationInvalid},
+		{"zero attempt", func(r *protocol.Request) { r.Attempt = 0 },
+			protocol.ErrConfirmationInvalid, protocol.ReasonConfirmationInvalid},
+		{"expired confirmation", func(r *protocol.Request) {
+			r.IssuedAt = now.Add(-time.Minute).Format(time.RFC3339Nano)
+			r.NotBefore = now.Add(-time.Minute).Format(time.RFC3339Nano)
+			r.ExpiresAt = now.Add(-10 * time.Second).Format(time.RFC3339Nano)
+			r.ConfirmationExpiresAt = now.Add(-5 * time.Second).Format(time.RFC3339Nano)
+		}, protocol.ErrConfirmationExpired, protocol.ReasonConfirmationExpired},
+		{"request outlives confirmation", func(r *protocol.Request) {
+			r.ConfirmationExpiresAt = now.Add(30 * time.Second).Format(time.RFC3339Nano)
+		}, protocol.ErrConfirmationInvalid, protocol.ReasonConfirmationInvalid},
+		{"confirmation resource set does not match target", func(r *protocol.Request) {
+			r.ResourceIDs = []string{"22222222-2222-5222-8222-222222222222"}
+		}, protocol.ErrConfirmationMismatch, protocol.ReasonConfirmationMismatch},
 		{"missing signature", func(r *protocol.Request) { r.Signature = "" }, nil, protocol.ReasonMalformed},
 	}
 	for _, testCase := range cases {
@@ -249,6 +285,12 @@ func TestHelperRequestCanonicalBytesCoverEveryField(t *testing.T) {
 		func(r *protocol.Request) { r.NodeID = "node-2" },
 		func(r *protocol.Request) { r.TaskID = "task-2" },
 		func(r *protocol.Request) { r.StepID = "target-2" },
+		func(r *protocol.Request) { r.Attempt = 2 },
+		func(r *protocol.Request) { r.SubOperation = 1 },
+		func(r *protocol.Request) { r.ResourceIDs = []string{"22222222-2222-5222-8222-222222222222"} },
+		func(r *protocol.Request) { r.ConfirmationID = "confirmation-2" },
+		func(r *protocol.Request) { r.ConfirmationBindingDigest = "sha256:" + strings.Repeat("9", 64) },
+		func(r *protocol.Request) { r.ConfirmationExpiresAt = "2026-01-01T00:02:00Z" },
 		func(r *protocol.Request) { r.Operation = domain.OperationSystemdStart },
 		func(r *protocol.Request) { r.Target.Kind = protocol.TargetKindContainer },
 		func(r *protocol.Request) { r.Target.ID = "other.service" },
@@ -487,12 +529,24 @@ func dropinRequest(t *testing.T) protocol.Request {
 	}
 	plan, fingerprint := testPlan(t, domain.OperationSystemdDropinApply, hash)
 	now := time.Now().UTC()
+	bindingDigest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+		TaskID: "task-1", Attempt: 1, StepID: "target-1", SubOperation: 0, AgentID: "agent-1",
+		Operation: domain.OperationSystemdDropinApply, ParametersHash: hash,
+		PlanFingerprint: fingerprint, PlanBindingDigest: plan.PlanBindingDigest,
+		ResourceIDs: []string{testResourceID},
+	})
+	if err != nil {
+		t.Fatalf("hash drop-in confirmation binding: %v", err)
+	}
 	return protocol.Request{
 		Version: protocol.Version, RequestID: "request-dropin", AgentID: "agent-1",
 		NodeID: "node-1", TaskID: "task-1", StepID: "target-1",
-		Operation: domain.OperationSystemdDropinApply,
-		Target:    protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: "nginx.service", ResourceID: testResourceID},
-		Dropin:    envelope, Plan: plan, ParametersHash: hash, PlanFingerprint: fingerprint,
+		Attempt: 1, SubOperation: 0, ResourceIDs: []string{testResourceID},
+		ConfirmationID: "confirmation-dropin", ConfirmationBindingDigest: bindingDigest,
+		ConfirmationExpiresAt: now.Add(2 * time.Minute).Format(time.RFC3339Nano),
+		Operation:             domain.OperationSystemdDropinApply,
+		Target:                protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: "nginx.service", ResourceID: testResourceID},
+		Dropin:                envelope, Plan: plan, ParametersHash: hash, PlanFingerprint: fingerprint,
 		IssuedAt: now.Format(time.RFC3339Nano), NotBefore: now.Format(time.RFC3339Nano),
 		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano), Nonce: strings.Repeat("b", 32),
 		KeyFingerprint: "sha256:" + strings.Repeat("c", 64), Signature: "c2ln",
@@ -541,5 +595,18 @@ func TestDropinEnvelopeIsClosedAndPathFree(t *testing.T) {
 				t.Fatal("the request was accepted")
 			}
 		})
+	}
+}
+
+// TestHelperRequestConfirmationBindingRecomputation proves the helper recomputes the canonical
+// permit binding and refuses a digest bound to different content.
+func TestHelperRequestConfirmationBindingRecomputation(t *testing.T) {
+	request := validRequest(t)
+	if err := request.VerifyConfirmationBinding(); err != nil {
+		t.Fatalf("valid confirmation binding: %v", err)
+	}
+	request.TaskID = "task-2"
+	if err := request.VerifyConfirmationBinding(); !errors.Is(err, protocol.ErrConfirmationMismatch) {
+		t.Fatalf("changed task error = %v, want ErrConfirmationMismatch", err)
 	}
 }

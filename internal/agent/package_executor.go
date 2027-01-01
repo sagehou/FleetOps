@@ -296,6 +296,38 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 			stoppedAtCheckpoint = true
 			break
 		}
+		batchResources := make([]string, 0, len(batch))
+		for _, update := range batch {
+			batchResources = append(batchResources, corepackages.PackageResourceID(nodeID, update.Name, update.Architecture))
+		}
+		permit, confirmErr := RequestWriteConfirmation(ctx, WriteConfirmationRequest{
+			StepID:            step.StepID,
+			SubOperation:      int64(index),
+			Operation:         corepackages.OperationPackageUpgrade,
+			ParametersHash:    strings.TrimSpace(*step.ParametersHash),
+			PlanBindingDigest: stringValue(task.PlanBindingDigest),
+			ResourceIDs:       batchResources,
+		})
+		if confirmErr != nil {
+			if ctx.Err() != nil {
+				stoppedAtCheckpoint = true
+				break
+			}
+			reasonCode = operationFailureReason(confirmErr)
+			verification = e.verify(ctx, state.Manager, selected)
+			e.options.Logger.Warn("package upgrade batch had no usable write confirmation",
+				"task_id", task.ID, "batch", index+1, "reason", reasonCode)
+			break
+		}
+		if !e.options.Now().UTC().Before(permit.ExpiresAt) {
+			reasonCode = "write_confirmation_expired"
+			verification = e.verify(ctx, state.Manager, selected)
+			break
+		}
+		if ctx.Err() != nil {
+			stoppedAtCheckpoint = true
+			break
+		}
 		attempted = true
 		stepCtx, cancel := context.WithTimeout(ctx, e.options.StepTimeout)
 		upgradeErr := e.options.Packages.Upgrade(stepCtx, state.Manager,

@@ -443,7 +443,7 @@ func TestDropinExecutionClosesTheRevisionAndAuditsTheHashes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	execution, steps := executor.Execute(h.ctx, generatedDropinTask(t, *claim.Task), nil)
+	execution, steps := executor.Execute(agent.WithWriteConfirmationGate(h.ctx, dropinTestGate{}), generatedDropinTask(t, *claim.Task), nil)
 	if execution.Outcome != string(domain.TaskOutcomeSucceeded) {
 		t.Fatalf("outcome = %s (%+v)", execution.Outcome, execution.ExitSummary)
 	}
@@ -523,4 +523,15 @@ func generatedStepsToDomain(t *testing.T, steps []generated.TaskStep) []domain.T
 		out = append(out, *hydrated)
 	}
 	return out
+}
+
+// dropinTestGate grants the executor a complete permit; the helper is not part of this test.
+type dropinTestGate struct{}
+
+func (dropinTestGate) ConfirmWrite(_ context.Context, request agent.WriteConfirmationRequest) (adapters.WriteConfirmation, error) {
+	return adapters.WriteConfirmation{
+		ConfirmationID: "test-confirmation", BindingDigest: "sha256:" + strings.Repeat("a", 64),
+		ExpiresAt: time.Now().UTC().Add(time.Minute), AuditID: "audit-test",
+		Attempt: 1, SubOperation: request.SubOperation, ResourceIDs: request.ResourceIDs,
+	}, nil
 }

@@ -61,7 +61,7 @@ the ability to perform these catalogued operations for the one Agent identity th
 | Socket group | `fleetops-agent` (the Agent's group) | Only the Agent account can open the socket. |
 | Pinned key file | `/etc/fleetops-helper/agent.pub`, `root:root 0644` | The helper never trusts a key a request supplies. It re-reads the file when it changes, so a revocation is effective on the next call. |
 | Audit journal | `/var/log/fleetops-helper/audit.jsonl`, `0600`, fsynced per record | The helper's own evidence; append-only and rotated at a size bound. |
-| Replay state | `/var/log/fleetops-helper/audit.jsonl.replay`, 0700 | Host invocation markers persist across restarts and journal rotation. |
+| Replay state | `/var/log/fleetops-helper/audit.jsonl.replay` and `audit.jsonl.confirmations`, 0700 | Nonce markers persist across restarts and journal rotation and are expiry-pruned; consumed confirmation-id markers persist across restarts and journal rotation and are never pruned. |
 
 Two independent gates protect every call:
 
@@ -73,10 +73,12 @@ Two independent gates protect every call:
    verify here, and vice versa.
 
 The request is one length-prefixed JSON frame (64 KiB request bound, 8 KiB response bound); one
-request per connection. The protocol version is 4: version 2 added the signed plan projection the
+request per connection. The protocol version is 5: version 2 added the signed plan projection the
 helper re-binds, version 3 added the frozen impact digest and the plan binding digest it is bound
-through, and version 4 added the administrative verbs and the bounded drop-in envelope (file name,
-content, revision, expected before digest). The envelope has no path field; the helper derives
+through, version 4 added the administrative verbs and the bounded drop-in envelope (file name,
+content, revision, expected before digest), and version 5 requires the short-lived single-use
+Control Plane write confirmation (id, binding digest, expiry, attempt, fixed sub-operation and
+complete resource set). The envelope has no path field; the helper derives
 `<root>/<unit>.d/<name>` and refuses a symlink or traversal.
 
 ## What every request must prove
@@ -180,7 +182,8 @@ The built-in floor from `internal/domain` always applies and cannot be removed:
 | Detail | 512 bytes, single line | Host output is untrusted external data; it never becomes a multi-line log injection or an unbounded journal record. |
 | Request frame | 64 KiB | A peer cannot make the helper allocate without bound. |
 | Response frame | 8 KiB | The helper cannot answer with more than the caller agreed to read. |
-| Nonce cache and persistent markers | 8192 entries each, expiry-pruned | Both refuse new reservations at capacity to protect unexpired nonces. |
+| Nonce markers | 8192 entries, expiry-pruned | Refuses new reservations at capacity to protect unexpired nonces. |
+| Confirmation markers | 8192 entries, never pruned | Refuses new reservations at capacity rather than evicting a consumed confirmation id. |
 
 ## Audit
 
@@ -189,7 +192,9 @@ journal:
 
 ```
 occurred_at, audit_id, phase, outcome, reason_code, detail,
-request_id, task_id, step_id, plan_fingerprint, plan_binding_digest,
+request_id, task_id, step_id, attempt, sub_operation,
+confirmation_id, confirmation_binding_digest, confirmation_expires_at,
+plan_fingerprint, plan_binding_digest,
 impact_digest, impact_graph_version, parameters_hash,
 peer_uid, peer_gid, peer_pid, agent_id, node_id, key_fingerprint,
 operation, target_kind, target_id, target_name, resource_id,
@@ -228,15 +233,24 @@ both clock tolerances before accepting requests again. Use a reliable UTC
 clock. The in-memory test sink has no restart guarantee.
 
 This protects the same signed invocation. An Agent can sign another request
-with a fresh nonce. The separately approved short-lived, one-use Control
-Plane permission must also bind the logical operation before #169 can start
-production polling; until then `-task-polling` stays off by default and must
-not be enabled. The server now issues that permit through
-`POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm` and stores it in
-`task_step_confirmations`; requiring it in the Agent and persisting consumed
-confirmation ids in the helper remain open under #291. Revocation committed
-first must deny confirmation. An already issued permission has a bounded start
-window for one operation. An unknown outcome requires manual reconciliation.
+with a fresh nonce. Protocol version 5 additionally requires the short-lived
+single-use permit issued by the Control Plane through
+`POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm`; a version-4 or
+unbound request is refused. The request carries the confirmation id, binding
+digest, expiry, attempt, fixed sub-operation and complete resource set; the
+helper recomputes the canonical binding, checks the expiry before and after
+observation, and consumes the confirmation id in its own root-owned marker
+directory before the accepted audit. The marker survives restart, concurrency
+and journal rotation and is never pruned, so the same confirmation id cannot
+be reused even with a fresh nonce or expiry; reaching the directory bound fails
+closed. Accepted, result and refusal records carry the
+confirmation id and binding so they join the Control Plane's
+`task.write_confirmed` audit. The Agent persists the permit before calling the
+helper and refuses on a refused, expired, mismatched or lost response with zero
+helper calls. `-task-polling` stays off by default; production rollout remains
+a separate owner decision. Revocation committed first must deny confirmation.
+An already issued permission has a bounded start window for one operation. An
+unknown outcome requires manual reconciliation.
 
 ## Relationship to the Agent
 
@@ -342,7 +356,7 @@ journalled.
 ## Verification
 
 `make helper-verify` runs the protocol, plan-fingerprint, authorization, key-reload, policy,
-client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 67
+client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 74
 named acceptance tests ran. CI runs it as the
 `helper` job, re-checks the verified count, and separately greps the shipped helper packages for an
 execution surface. Socket tests use a private Unix socket in a temporary directory, a real

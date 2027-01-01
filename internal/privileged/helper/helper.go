@@ -506,6 +506,13 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
 			ReasonCode: record.ReasonCode, Detail: "the approved plan fingerprint does not cover this request"}
 	}
+	if err := request.VerifyConfirmationBinding(); err != nil {
+		record.Outcome = protocol.StatusDenied
+		record.ReasonCode = protocol.ReasonFor(err)
+		record.Detail = protocol.BoundedDetail(err.Error())
+		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
+			ReasonCode: record.ReasonCode, Detail: "the write confirmation does not bind this request"}
+	}
 	if err := s.nonces.reserve(request.Nonce, request.ExpiresAtTime()); err != nil {
 		record.Outcome = protocol.StatusDenied
 		record.ReasonCode = protocol.ReasonFor(err)
@@ -594,6 +601,18 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 		if errors.Is(err, protocol.ErrBusy) {
 			return s.refuse(record, err, protocol.StatusFailed)
 		}
+		return s.refuse(record, err, protocol.StatusDenied)
+	}
+	if err := s.audit.reserveConfirmation(request.ConfirmationID, request.ConfirmationBindingDigest,
+		request.ConfirmationExpiresAtTime(), s.now()); err != nil {
+		if errors.Is(err, protocol.ErrBusy) {
+			return s.refuse(record, err, protocol.StatusFailed)
+		}
+		return s.refuse(record, err, protocol.StatusDenied)
+	}
+	// Re-check both windows after the observation and before the accepted record: a confirmation
+	// that expired while the target was observed must never reach the host call.
+	if err := request.Validate(s.now()); err != nil {
 		return s.refuse(record, err, protocol.StatusDenied)
 	}
 
@@ -818,6 +837,11 @@ func fillRecord(record *AuditRecord, request protocol.Request, auditID string) {
 	record.RequestID = request.RequestID
 	record.TaskID = request.TaskID
 	record.StepID = request.StepID
+	record.Attempt = request.Attempt
+	record.SubOperation = request.SubOperation
+	record.ConfirmationID = request.ConfirmationID
+	record.ConfirmationBindingDigest = request.ConfirmationBindingDigest
+	record.ConfirmationExpiresAt = request.ConfirmationExpiresAt
 	record.PlanFingerprint = request.PlanFingerprint
 	record.PlanBindingDigest = request.Plan.PlanBindingDigest
 	record.ImpactDigest = request.Plan.ImpactDigest

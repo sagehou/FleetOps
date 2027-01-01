@@ -339,10 +339,27 @@ func requireHelperRestart(c *caseRecorder, records []helper.AuditRecord, taskID,
 			record.RequestID == accepted[0].RequestID && record.StepID != "" && record.StepID == accepted[0].StepID &&
 			record.AgentID == agentID && record.NodeID == nodeID && record.PlanFingerprint == fingerprint &&
 			record.PlanBindingDigest != "" && record.Operation == domain.OperationSystemdRestart &&
-			record.ResourceID == resourceid.Unit(nodeID, "nginx.service"),
-			"helper %s record mismatch: outcome=%s reason=%s operation=%s resource=%s",
-			record.Phase, record.Outcome, record.ReasonCode, record.Operation, record.ResourceID)
+			record.ResourceID == resourceid.Unit(nodeID, "nginx.service") &&
+			record.ConfirmationID != "" && record.ConfirmationBindingDigest != "" &&
+			record.ConfirmationExpiresAt != "" && record.Attempt == 1 && record.SubOperation == 0 &&
+			record.ConfirmationID == accepted[0].ConfirmationID &&
+			record.ConfirmationBindingDigest == accepted[0].ConfirmationBindingDigest,
+			"helper %s record mismatch: outcome=%s reason=%s operation=%s resource=%s confirmation=%s",
+			record.Phase, record.Outcome, record.ReasonCode, record.Operation, record.ResourceID, record.ConfirmationID)
 	}
+}
+
+// helperConfirmationID returns the single write confirmation recorded for one task.
+func helperConfirmationID(c *caseRecorder, records []helper.AuditRecord, taskID string) string {
+	c.t.Helper()
+	for _, record := range records {
+		if record.TaskID == taskID && record.Phase == "accepted" {
+			c.Require(record.ConfirmationID != "", "helper accepted record for %s carries no confirmation id", taskID)
+			return record.ConfirmationID
+		}
+	}
+	c.Fail("no helper accepted record for task %s", taskID)
+	return ""
 }
 
 // operationRecordIndex reports where the accepted record for taskID sits so the

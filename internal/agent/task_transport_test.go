@@ -33,6 +33,8 @@ type taskPeer struct {
 	helperTask    bool
 	denyProgress  bool
 	expectFailure bool
+	confirmStatus int
+	mutateConfirm func(*generated.TaskStepConfirmation)
 
 	t         *testing.T
 	publicKey []byte
@@ -44,11 +46,14 @@ type taskPeer struct {
 	secondProgressResponse func(http.ResponseWriter)
 	expectSuccess          bool
 
-	mu       sync.Mutex
-	nonces   map[string]bool
-	claims   int
-	progress int
-	results  int
+	mu                 sync.Mutex
+	nonces             map[string]bool
+	claims             int
+	progress           int
+	results            int
+	confirms           int
+	lastConfirmationID string
+	resultList         []generated.TaskResultReport
 }
 
 func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +75,59 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.nonces[nonce] = true
 	w.Header().Set("Content-Type", "application/json")
 	path := "/api/v1/agent/tasks/" + string(p.task.ID)
+	if strings.HasPrefix(r.URL.Path, path+"/steps/") && strings.HasSuffix(r.URL.Path, "/confirm") {
+		p.confirms++
+		if len(p.task.Steps) != 1 {
+			p.t.Error("confirmation for a task without one step")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		var request generated.TaskStepConfirmationRequest
+		if err := json.Unmarshal(body, &request); err != nil || string(request.TaskID) != string(p.task.ID) ||
+			string(request.AgentID) != p.agentID || request.Attempt != 1 ||
+			request.Operation != p.task.Type || request.StepID != p.task.Steps[0].StepID ||
+			p.task.PlanFingerprint == nil || p.task.PlanBindingDigest == nil ||
+			request.PlanFingerprint != *p.task.PlanFingerprint ||
+			request.PlanBindingDigest != *p.task.PlanBindingDigest || len(request.ResourceIds) != 1 ||
+			len(p.task.Targets) < 2 || p.task.Targets[1].ScopeID == nil ||
+			string(request.ResourceIds[0]) != *p.task.Targets[1].ScopeID {
+			p.t.Error("invalid confirmation request binding")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		resources := make([]string, 0, len(request.ResourceIds))
+		for _, id := range request.ResourceIds {
+			resources = append(resources, string(id))
+		}
+		digest, err := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+			TaskID: string(request.TaskID), Attempt: request.Attempt, StepID: request.StepID,
+			SubOperation: request.SubOperation, AgentID: string(request.AgentID),
+			Operation: request.Operation, ParametersHash: request.ParametersHash,
+			PlanFingerprint: request.PlanFingerprint, PlanBindingDigest: request.PlanBindingDigest,
+			ResourceIDs: resources,
+		})
+		if err != nil {
+			p.t.Error("hash confirmation binding")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if p.confirmStatus != 0 {
+			w.WriteHeader(p.confirmStatus)
+			return
+		}
+		confirmation := generated.TaskStepConfirmation{
+			ConfirmationID: "confirmation-peer-" + string(rune('0'+p.confirms)),
+			BindingDigest:  digest,
+			ExpiresAt:      p.now.Add(30 * time.Second),
+			AuditID:        generated.AuditEventID("audit-confirm-" + string(rune('0'+p.confirms))),
+		}
+		if p.mutateConfirm != nil {
+			p.mutateConfirm(&confirmation)
+		}
+		p.lastConfirmationID = confirmation.ConfirmationID
+		_ = json.NewEncoder(w).Encode(confirmation)
+		return
+	}
 	switch r.URL.Path {
 	case "/api/v1/agent/tasks/claim":
 		p.claims++
@@ -131,6 +189,7 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			report.TaskID != p.task.ID || report.Attempt != 1 {
 			p.t.Error("invalid result binding")
 		}
+		p.resultList = append(p.resultList, report)
 		if p.expectFailure {
 			if report.Result.Outcome != string(domain.TaskOutcomeFailed) || len(report.StepOutcomes) != 1 ||
 				report.StepOutcomes[0].Status != generated.StepStatusFailed {
