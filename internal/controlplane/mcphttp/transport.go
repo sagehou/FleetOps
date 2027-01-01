@@ -507,7 +507,22 @@ func (h *Handler) writeProblem(w http.ResponseWriter, r *http.Request, requestID
 // cookie. Every request is authenticated; there is no anonymous discovery request.
 func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (app.Actor, *rejection) {
 	agentID := strings.TrimSpace(r.Header.Get(identity.HeaderAgentID))
-	if hasAgentSignature(r) {
+	signaturePresent := hasAgentSignature(r)
+	authorizationPresent := strings.TrimSpace(r.Header.Get("Authorization")) != ""
+	cookiePresent := false
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
+		cookiePresent = true
+	}
+	present := 0
+	for _, signal := range []bool{signaturePresent, authorizationPresent, cookiePresent} {
+		if signal {
+			present++
+		}
+	}
+	if present > 1 {
+		return app.Actor{}, unauthenticated("mixed credentials are not accepted on this endpoint")
+	}
+	if signaturePresent {
 		if h.cfg.AgentAuth == nil || agentID == "" {
 			return app.Actor{}, unauthenticated("Agent request authentication is not available on this endpoint")
 		}
@@ -520,7 +535,7 @@ func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (
 		actor.RequestID = requestID
 		return actor, nil
 	}
-	if authorization := strings.TrimSpace(r.Header.Get("Authorization")); authorization != "" {
+	if authorization := strings.TrimSpace(r.Header.Get("Authorization")); authorizationPresent {
 		scheme, token, found := strings.Cut(authorization, " ")
 		token = strings.TrimSpace(token)
 		if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {

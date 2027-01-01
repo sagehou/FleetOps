@@ -222,6 +222,39 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(string(unauthenticatedEnvelope.Code) == "unauthenticated",
 		"an unauthenticated request returned code %q", unauthenticatedEnvelope.Code)
 
+	mixed := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 7, "tools/list", map[string]any{}),
+		mergeHeaders(mcpHeaders(mock.MCPRevision2026, "tools/list", ""), map[string]string{"Authorization": "Bearer synthetic"}))
+	c.Require(mixed.status == http.StatusUnauthorized,
+		"a cookie plus Authorization request returned %d, want 401", mixed.status)
+	mixedEnvelope := decodeMCPEnvelope(c, mixed, "mixed credential request")
+	c.Require(string(mixedEnvelope.Code) == "unauthenticated",
+		"a mixed credential request returned code %q", mixedEnvelope.Code)
+	mixedDelete := session.do(ctx, http.MethodDelete, "/mcp", "",
+		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025, "Authorization": "Bearer synthetic"})
+	c.Require(mixedDelete.status == http.StatusUnauthorized,
+		"a mixed credential DELETE returned %d, want 401", mixedDelete.status)
+	c.Step("mixed credentials were refused on MCP POST and DELETE")
+
+	// Human REST accepts only the browser session cookie; a Bearer header or a mixed
+	// cookie plus Authorization header is refused even with a valid browser session.
+	restRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(controlPlaneURL, "/")+"/api/v1/nodes", nil)
+	if err != nil {
+		c.Fail("build human REST mixed-credential request: %v", err)
+	}
+	restRequest.Header.Set("Authorization", "Bearer synthetic")
+	restResponse, err := browser.client.Do(restRequest)
+	if err != nil {
+		c.Fail("send human REST mixed-credential request: %v", err)
+	}
+	restPayload, readErr := io.ReadAll(io.LimitReader(restResponse.Body, 1<<20))
+	_ = restResponse.Body.Close()
+	c.Require(readErr == nil && restResponse.StatusCode == http.StatusUnauthorized,
+		"a human REST request with a session cookie plus Authorization returned %d, want 401", restResponse.StatusCode)
+	var restProblem generated.Problem
+	c.Require(json.Unmarshal(restPayload, &restProblem) == nil && string(restProblem.Code) == "session_expired",
+		"a human REST mixed-credential request returned %s, want session_expired", truncateForReport(string(restPayload), 300))
+	c.Step("human REST refused a mixed session and Authorization credential")
+
 	missingMethod := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 8, "tools/list", map[string]any{}),
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2026})
 	c.Require(missingMethod.status == http.StatusBadRequest, "a missing Mcp-Method returned %d, want 400", missingMethod.status)
@@ -639,4 +672,15 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Step("an Agent identity is re-authenticated on every request; revocation takes effect immediately")
 
 	c.Pass()
+}
+
+func mergeHeaders(base, extra map[string]string) map[string]string {
+	merged := make(map[string]string, len(base)+len(extra))
+	for key, value := range base {
+		merged[key] = value
+	}
+	for key, value := range extra {
+		merged[key] = value
+	}
+	return merged
 }

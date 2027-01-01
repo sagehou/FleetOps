@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
@@ -14,6 +15,14 @@ import (
 // here is what makes the signature meaningful rather than a header a caller can attach to a
 // different payload.
 func (s *Server) agentBody(w http.ResponseWriter, r *http.Request, requireBody bool) (app.Actor, []byte, bool) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		problem(w, r, app.NewAuthError(app.AuthCodeUnauthenticated, "mixed credentials are not accepted on Agent endpoints"))
+		return app.Actor{}, nil, false
+	}
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
+		problem(w, r, app.NewAuthError(app.AuthCodeUnauthenticated, "mixed credentials are not accepted on Agent endpoints"))
+		return app.Actor{}, nil, false
+	}
 	var raw []byte
 	if requireBody {
 		body, err := readBody(w, r, s.cfg.MaxBodyBytes)

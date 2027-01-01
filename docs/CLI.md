@@ -224,6 +224,11 @@ fleetopsctl logout
 obtained, and the client presents whatever that flow produces through a replaceable
 `apiclient.Authorizer` interface, so changing the mechanism never touches the command tree.
 
+ADR-0012 (#142) records that the human REST surface accepts only the browser session cookie:
+Bearer and mixed Authorization headers are refused. The separate human CLI credential issuance,
+MFA, storage, renewal, scope reduction and revocation flow remains unavailable until #8/#13
+define it; the CLI's stored opaque credential is not a substitute for that contract.
+
 ## Contract gap: node metrics
 
 Issue #13 lists `node metrics` among the first commands. **API v1 publishes no metric read

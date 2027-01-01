@@ -7,55 +7,52 @@ import (
 	"testing"
 )
 
-// Only conflicts between two guards and the missing MCP DELETE belong to #142.
-// A missing REST handler or an undocumented REST route has a separate owner.
-func identityPolicy(gap routeGap) (string, error) {
-	const mcpGuard = "agentSignature|bearerAuth|sessionCookie"
-	switch gap.key {
-	case "POST /mcp":
-		if gap.declared == "sessionCookie" && gap.guard == mcpGuard {
-			return "Call", nil
-		}
-	case "DELETE /mcp":
-		if gap.declared == "-" && gap.guard == mcpGuard {
-			return "Terminate", nil
-		}
-	case "POST /api/v1/agents/{agentId}/rotate-credential":
-		if gap.declared == mcpGuard && gap.guard == "agentSignature" {
-			return "Rotate", nil
-		}
-	default:
-		if gap.guard == "-" || gap.declared == "-" {
-			return "", nil
-		}
-		if gap.declared == "bearerAuth|sessionCookie" && gap.guard == "sessionCookie" {
-			switch {
-			case strings.HasPrefix(gap.key, "GET "), gap.key == "POST /api/v1/nodes/{nodeId}/logs/query":
-				return "Read", nil
-			case gap.key == "POST /api/v1/plans/{planId}/approval":
-				return "Approval", nil
-			default:
-				return "Write", nil
-			}
-		}
+// decidedIdentityPolicies is the accepted #142 decision matrix. Every row must be
+// recorded in ADR-0012 with its policy; the route contract separately proves the
+// OpenAPI security declarations and adapter guards match those decisions.
+func decidedIdentityPolicies() map[string]string {
+	return map[string]string{
+		"GET /api/v1/nodes":                                           "Read",
+		"POST /api/v1/nodes":                                          "Write",
+		"GET /api/v1/nodes/{nodeId}":                                  "Read",
+		"GET /api/v1/agents":                                          "Read",
+		"GET /api/v1/agents/{agentId}":                                "Read",
+		"POST /api/v1/agents/{agentId}/revoke":                        "Write",
+		"GET /api/v1/agents/{agentId}/capabilities":                   "Read",
+		"POST /api/v1/agents/{agentId}/capabilities":                  "Write",
+		"POST /api/v1/agents/enrollments":                             "Write",
+		"POST /api/v1/agents/enrollments/{enrollmentId}/revoke":       "Write",
+		"POST /api/v1/agents/{agentId}/rotate-credential":             "Rotate",
+		"GET /api/v1/collection-policies":                             "Read",
+		"POST /api/v1/collection-policies":                            "Write",
+		"GET /api/v1/collection-policies/{policyId}":                  "Read",
+		"PUT /api/v1/collection-policies/{policyId}":                  "Write",
+		"GET /api/v1/nodes/{nodeId}/collection-policy":                "Read",
+		"GET /api/v1/nodes/{nodeId}/collectors":                       "Read",
+		"GET /api/v1/nodes/{nodeId}/discovery":                        "Read",
+		"GET /api/v1/nodes/{nodeId}/discovery/{project}":              "Read",
+		"POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions": "Write",
+		"POST /api/v1/nodes/{nodeId}/telemetry/baselines/reset":       "Write",
+		"GET /api/v1/events":                                          "Read",
+		"GET /api/v1/tasks":                                           "Read",
+		"POST /api/v1/tasks":                                          "Write",
+		"GET /api/v1/tasks/{taskId}":                                  "Read",
+		"POST /api/v1/tasks/{taskId}/cancel":                          "Write",
+		"POST /api/v1/plans":                                          "Write",
+		"GET /api/v1/plans/{planId}":                                  "Read",
+		"POST /api/v1/plans/{planId}/approval":                        "Approval",
+		"POST /api/v1/nodes/{nodeId}/logs/query":                      "Read",
+		"GET /api/v1/nodes/{nodeId}/logs/stream":                      "Read",
+		"GET /api/v1/nodes/{nodeId}/log-sources":                      "Read",
+		"POST /api/v1/nodes/{nodeId}/log-sources":                     "Write",
+		"DELETE /api/v1/nodes/{nodeId}/log-sources/{sourceId}":        "Write",
+		"POST /mcp":   "Call",
+		"DELETE /mcp": "Terminate",
 	}
-	return "", fmt.Errorf("unreviewed identity alternatives for %s", gap.key)
 }
 
-func checkIdentityMatrix(document string, gaps map[routeGap]string) error {
-	expected := map[string]string{}
-	for gap := range gaps {
-		policy, err := identityPolicy(gap)
-		if err != nil {
-			return err
-		}
-		if policy != "" {
-			if _, exists := expected[gap.key]; exists {
-				return fmt.Errorf("ambiguous inventory entry %s", gap.key)
-			}
-			expected[gap.key] = policy
-		}
-	}
+func checkIdentityMatrix(document string) error {
+	expected := decidedIdentityPolicies()
 	for _, line := range strings.Split(document, "\n") {
 		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "| Method ") || strings.HasPrefix(line, "| ---") {
 			continue
@@ -83,17 +80,18 @@ func TestRouteContractIdentityMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	document := string(data)
-	if err := checkIdentityMatrix(document, knownRouteGaps(t)); err != nil {
+	if err := checkIdentityMatrix(document); err != nil {
 		t.Fatal(err)
 	}
-
-	// Keep the negative controls independent of which gaps have since been resolved.
-	gap := routeGap{key: "GET /api/v1/nodes", declared: "bearerAuth|sessionCookie", guard: "sessionCookie"}
-	gaps := map[routeGap]string{gap: "M08/#3"}
+	known := knownRouteGaps(t)
+	for key := range decidedIdentityPolicies() {
+		for gap := range known {
+			if gap.key == key {
+				t.Fatalf("#142 decision %s is still listed as an unresolved route gap", key)
+			}
+		}
+	}
 	const row = "| GET /api/v1/nodes | Read | nodes list | nodes.read |"
-	if err := checkIdentityMatrix(row, gaps); err != nil {
-		t.Fatal(err)
-	}
 	for name, invalid := range map[string]string{
 		"missing":   "",
 		"duplicate": row + "\n" + row,
@@ -103,13 +101,9 @@ func TestRouteContractIdentityMatrix(t *testing.T) {
 		"scope":     strings.Replace(row, "nodes.read", "", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if checkIdentityMatrix(invalid, gaps) == nil {
+			if checkIdentityMatrix(invalid) == nil {
 				t.Fatal("invalid identity matrix accepted")
 			}
 		})
-	}
-	gap.guard = "bearerAuth"
-	if checkIdentityMatrix(row, map[routeGap]string{gap: "M08/#3"}) == nil {
-		t.Fatal("changed authentication guard accepted")
 	}
 }
