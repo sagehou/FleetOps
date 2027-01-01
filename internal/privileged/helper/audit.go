@@ -43,7 +43,7 @@ type AuditRecord struct {
 	TaskID                    string `json:"task_id,omitempty"`
 	StepID                    string `json:"step_id,omitempty"`
 	Attempt                   int64  `json:"attempt,omitempty"`
-	SubOperation              int64  `json:"sub_operation,omitempty"`
+	SubOperation              int64  `json:"sub_operation"`
 	ConfirmationID            string `json:"confirmation_id,omitempty"`
 	ConfirmationBindingDigest string `json:"confirmation_binding_digest,omitempty"`
 	ConfirmationExpiresAt     string `json:"confirmation_expires_at,omitempty"`

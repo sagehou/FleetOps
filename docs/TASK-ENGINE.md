@@ -132,9 +132,10 @@ checks and grant changes. Resolve current ownership for direct and indirect
 resources, intermediate path entries and both ends of blocked edges. A graph
 dependency requires both `resources.read` and `graph.read` across the entire
 snapshot. A partial match cannot authorize a filtered copy of a frozen plan.
-Reading an impact grants no additional write authority. Identifying every
-indirect modification and confirming each side effect remain tracked under #291.
-Production polling remains disabled.
+Reading an impact grants no additional write authority. The write-confirmation path
+now covers each single-resource side effect; the remaining Compose/daemon-reload/
+drop-in/package effect manifests and formal production enablement remain tracked
+under #291. Production polling remains disabled by default.
 
 Changes to preset roles, custom roles, Agent grants and server capabilities
 compare the registered host operations before and after the edit in the same

@@ -78,3 +78,33 @@ func TestPackageExecutorRefusesHostWriteWithoutConfirmation(t *testing.T) {
 		t.Fatalf("refused package confirmation reached the host: %v", host.upgradeCalls)
 	}
 }
+
+type expiredPermitGate struct{}
+
+func (expiredPermitGate) ConfirmWrite(_ context.Context, request agent.WriteConfirmationRequest) (adapters.WriteConfirmation, error) {
+	return adapters.WriteConfirmation{
+		ConfirmationID: "expired-permit", BindingDigest: "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000",
+		ExpiresAt: time.Now().UTC().Add(-time.Second), AuditID: "audit-expired",
+		Attempt: 1, SubOperation: request.SubOperation, ResourceIDs: request.ResourceIDs,
+	}, nil
+}
+
+func TestExecutorRefusesExpiredPermitBeforeHostCall(t *testing.T) {
+	t.Parallel()
+	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-web-1", Name: "web", Status: "running"}}}
+	executor, err := agent.NewOperationExecutor(agent.OperationExecutorOptions{
+		NodeID: executorNodeID, Docker: docker, DockerLifecycle: docker, StepTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("build executor: %v", err)
+	}
+	ctx := agent.WithWriteConfirmationGate(context.Background(), expiredPermitGate{})
+	result, _ := executor.Execute(ctx, containerTask(t, domain.OperationDockerRestart, "container-web-1"), nil)
+	if result.Outcome != string(domain.TaskOutcomeFailed) ||
+		result.ExitSummary["reason_code"] != "write_confirmation_expired" {
+		t.Fatalf("expired permit result = %+v, want failed/write_confirmation_expired", result)
+	}
+	if len(docker.LifecycleCalls) != 0 {
+		t.Fatalf("expired permit reached the adapter: %v", docker.LifecycleCalls)
+	}
+}

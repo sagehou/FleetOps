@@ -221,6 +221,9 @@ func (s *writeConfirmationSession) ConfirmWrite(ctx context.Context, request Wri
 	if err := s.writes.MarkConfirmed(ctx, writeRequest, confirmation, confirmedAt); err != nil {
 		return adapters.WriteConfirmation{}, fmt.Errorf("%w: persist the write confirmation: %w", ErrWriteConfirmationRefused, err)
 	}
+	if !s.now().UTC().Before(response.ExpiresAt) {
+		return adapters.WriteConfirmation{}, fmt.Errorf("%w: the permit expired while it was being persisted", ErrWriteConfirmationExpired)
+	}
 	s.log("write confirmation recorded", "task_id", string(s.task.ID), "step_id", stepID,
 		"sub_operation", request.SubOperation, "operation", operation,
 		"confirmation_id", response.ConfirmationID, "audit_id", response.AuditID)

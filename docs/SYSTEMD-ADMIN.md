@@ -26,7 +26,7 @@ Delivered:
   unit; the #21 start/stop/restart path keeps its existing contract.
 - `internal/controlplane/tasks` — a drop-in plan seeds the approved content into the task's opaque
   checkpoint, and a reported result closes the revision and appends the hashes to the audit chain.
-- `internal/privileged/helper` and `internal/privileged/protocol` — protocol version 4, the fixed
+- `internal/privileged/helper` and `internal/privileged/protocol` — protocol version 5, the fixed
   drop-in envelope (name, content, revision, before) and the optional `DropinHost` surface.
 - Migration `0029_systemd_admin` — the management decision and the immutable revision body.
 

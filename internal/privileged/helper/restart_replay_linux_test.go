@@ -4,8 +4,10 @@ package helper_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -218,5 +220,45 @@ func TestHelperDeniesUnavailableConfirmationStore(t *testing.T) {
 	}
 	if calls := f.host.Calls(); len(calls) != 0 {
 		t.Fatalf("the host executed without a durable confirmation store: %v", calls)
+	}
+}
+
+// TestHelperJournalCarriesConfirmationFields checks the raw JSONL keys, including sub_operation=0.
+func TestHelperJournalCarriesConfirmationFields(t *testing.T) {
+	directory := t.TempDir()
+	journalPath := filepath.Join(directory, "audit.jsonl")
+	journal, err := helper.OpenJournal(helper.JournalConfig{Path: journalPath})
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+	f := newFixture(t, func(config *helper.Config) { config.Audit = journal })
+	request := f.request(t, nil)
+	if response := f.send(t, request); response.Status != protocol.StatusOK || response.ReasonCode != "" {
+		t.Fatalf("helper call: status=%s reason=%s", response.Status, response.ReasonCode)
+	}
+	raw, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("journal lines = %d, want accepted and result", len(lines))
+	}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode journal line: %v", err)
+		}
+		if record["confirmation_id"] != request.ConfirmationID ||
+			record["confirmation_binding_digest"] != request.ConfirmationBindingDigest ||
+			record["confirmation_expires_at"] != request.ConfirmationExpiresAt ||
+			record["attempt"] != float64(request.Attempt) {
+			t.Fatalf("journal record confirmation fields = %v", record)
+		}
+		value, present := record["sub_operation"]
+		if !present || value != float64(request.SubOperation) {
+			t.Fatalf("journal record sub_operation present=%t value=%v, want %d", present, value, request.SubOperation)
+		}
 	}
 }

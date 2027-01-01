@@ -185,3 +185,54 @@ func TestWriteConfirmationSessionFailsClosedOnPersistenceFailure(t *testing.T) {
 		}
 	})
 }
+
+type slowConfirmStore struct {
+	state.TaskWriteStore
+	now     *time.Time
+	expires time.Time
+}
+
+func (s slowConfirmStore) MarkConfirmed(ctx context.Context, request state.TaskWriteRequest, confirmation state.TaskWriteConfirmation, now time.Time) error {
+	if err := s.TaskWriteStore.MarkConfirmed(ctx, request, confirmation, now); err != nil {
+		return err
+	}
+	*s.now = s.expires.Add(time.Second)
+	return nil
+}
+
+func TestWriteConfirmationSessionRefusesExpiryDuringPersistence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := &fakeTaskClient{}
+	session, writes, task := newConfirmationSession(t, client)
+	current := time.Now().UTC()
+	session.now = func() time.Time { return current }
+	expires := current.Add(30 * time.Second)
+	client.confirmFunc = func(request generated.TaskStepConfirmationRequest) (generated.TaskStepConfirmation, error) {
+		resources := make([]string, 0, len(request.ResourceIds))
+		for _, id := range request.ResourceIds {
+			resources = append(resources, string(id))
+		}
+		digest, digestErr := domain.TaskStepConfirmationBindingDigest(domain.TaskStepConfirmationBinding{
+			TaskID: string(request.TaskID), Attempt: request.Attempt, StepID: request.StepID,
+			SubOperation: request.SubOperation, AgentID: string(request.AgentID),
+			Operation: request.Operation, ParametersHash: request.ParametersHash,
+			PlanFingerprint: request.PlanFingerprint, PlanBindingDigest: request.PlanBindingDigest,
+			ResourceIDs: resources,
+		})
+		if digestErr != nil {
+			return generated.TaskStepConfirmation{}, digestErr
+		}
+		return generated.TaskStepConfirmation{
+			ConfirmationID: "confirmation-slow", BindingDigest: digest,
+			AuditID: "audit-slow", ExpiresAt: expires,
+		}, nil
+	}
+	session.writes = slowConfirmStore{TaskWriteStore: writes, now: &current, expires: expires}
+	if _, err := session.ConfirmWrite(ctx, confirmationRequestFor(task)); !errors.Is(err, ErrWriteConfirmationExpired) {
+		t.Fatalf("error = %v, want ErrWriteConfirmationExpired after slow persistence", err)
+	}
+	if client.confirmCalls != 1 {
+		t.Fatalf("CP confirmation calls = %d, want 1", client.confirmCalls)
+	}
+}

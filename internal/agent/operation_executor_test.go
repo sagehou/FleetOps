@@ -98,7 +98,6 @@ func newExecutor(t *testing.T, docker *adapters.FakeDocker, systemd *adapters.Fa
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	executor = withTestConfirmation(executor)
 	return withTestConfirmation(executor)
 }
 

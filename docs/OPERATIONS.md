@@ -225,7 +225,7 @@ The local flags are:
 | `-privileged-helper` | empty | Unix socket of the restricted helper; empty keeps operations in-process. |
 | `-privileged-helper-mode` | `required` | `required` refuses to start (or execute) without the helper; `preferred` keeps the Agent's own adapters when it is unavailable. |
 | `-privileged-helper-timeout` | 2m | Maximum duration of one helper round trip. |
-| `-task-polling` | false | Claim approved tasks through the stored signed Agent identity. Keep it off until #291's per-write confirmation is deployed. |
+| `-task-polling` | false | Claim approved tasks through the stored signed Agent identity. Kept off by default; every executor write now requires and persists the #291 single-use confirmation, while formal production enablement remains a separate owner decision. |
 | `-operation-denied-units` | empty | Additional protected unit names. |
 | `-operation-denied-containers` | empty | Additional protected container names. |
 | `-operation-step-timeout` | 2m | Maximum duration of one host call. |

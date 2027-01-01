@@ -573,6 +573,9 @@ func (e *operationExecutor) runStep(ctx context.Context, binding adapters.Operat
 		if err := stepCtx.Err(); err != nil {
 			return stepCtx, fmt.Errorf("%w: execution stopped after confirmation", ErrWriteConfirmationRefused)
 		}
+		if !e.options.Now().UTC().Before(permit.ExpiresAt) {
+			return stepCtx, fmt.Errorf("%w: the permit expired before the host call", ErrWriteConfirmationExpired)
+		}
 		confirmedBinding := binding
 		confirmedBinding.Confirmation = &permit
 		return adapters.WithOperationBinding(stepCtx, confirmedBinding), nil
