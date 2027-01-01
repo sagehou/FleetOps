@@ -189,14 +189,16 @@ func TestNodeMetricsRouteMapsServiceErrorsAndEmptyPage(t *testing.T) {
 		t.Fatalf("forbidden = %d, want 403", got.Code)
 	}
 	service.err = errors.Join(controltelemetry.ErrInvalidReport, &controltelemetry.ValidationError{
-		Field: "cursor", Code: "expired", Detail: "the cursor is unknown or expired",
+		Field: "cursor", Code: "invalid_format", Detail: "the cursor is unknown or expired",
 	})
 	got := do()
 	var problem generated.Problem
 	if got.Code != http.StatusUnprocessableEntity || json.Unmarshal(got.Body.Bytes(), &problem) != nil ||
-		problem.Recovery == nil || *problem.Recovery != "refresh_cursor" {
+		problem.Recovery == nil || *problem.Recovery != "refresh_cursor" || len(problem.InvalidParams) != 1 ||
+		problem.InvalidParams[0].Name != "cursor" || problem.InvalidParams[0].Code != "invalid_format" {
 		t.Fatalf("cursor error = %d %s", got.Code, got.Body.String())
 	}
+	service.err = nil
 }
 
 func TestNodeMetricsRouteMapsEveryRollupShapeAndLabelPresence(t *testing.T) {

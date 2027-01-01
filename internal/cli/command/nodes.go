@@ -129,12 +129,10 @@ func (a *App) runNodeGet(ctx context.Context, global, args []string) int {
 
 // runNodeMetrics implements `fleetopsctl node metrics <nodeId>`.
 //
-// The command exists in the tree, but API v1 publishes no metric read endpoint: the only
-// metrics path in the contract is the Agent-side upload at `/api/v1/agent/metrics/batches`.
-// Rather than inventing a path, the command reports the contract gap through the client's
-// MetricsReader seam, which returns the contract's own `not_found` code — exactly what a
-// request to an unpublished endpoint returns. The seam is the only place to change when #3
-// publishes the read endpoint; docs/CLI.md records the proposed shape and the owning Issues.
+// API v1 publishes GET /api/v1/nodes/{nodeId}/metrics for human browser sessions (#216), but
+// ADR-0012 (#142) leaves human CLI credential issuance/MFA/storage unavailable until a separate
+// contract is approved. The command reports that authentication gap through the MetricsReader
+// seam as unauthenticated without sending a Bearer request to the session-cookie REST route.
 func (a *App) runNodeMetrics(ctx context.Context, global, args []string) int {
 	flags, positional, err := a.parseFlags("node metrics", global, args, nil)
 	if err != nil {

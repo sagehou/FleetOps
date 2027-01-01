@@ -234,20 +234,31 @@ func TestListNodeMetricsGroupScopeAndEmptyVisibility(t *testing.T) {
 	batch.Aggregates = []domain.MetricAggregate{
 		serviceLabelAggregate("system.network.received_bytes", contract.MetricKindCounter,
 			contract.MetricUnitBytesPerSecond, map[string]string{"interface": "eth0"}, now.Add(-time.Minute)),
+		serviceLabelAggregate("system.network.received_bytes", contract.MetricKindCounter,
+			contract.MetricUnitBytesPerSecond, map[string]string{"interface": "eth0"}, now.Add(-2*time.Minute)),
 	}
 	if _, err := f.service.SubmitMetricBatch(ctx, f.agentActor(), batch); err != nil {
 		t.Fatal(err)
 	}
 	actor := f.humanActor(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: group.ID})
 	actor.Role = domain.RoleOperator
-	allowed, err := f.service.ListNodeMetrics(ctx, actor, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{})
-	if err != nil || len(allowed.Items) != 1 {
-		t.Fatalf("group-scoped read: %+v, %v", allowed, err)
+	allowed, err := f.service.ListNodeMetrics(ctx, actor, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{Limit: 1})
+	if err != nil || len(allowed.Items) != 1 || !allowed.Page.HasMore || allowed.Page.NextCursor == "" {
+		t.Fatalf("group-scoped first page: %+v, %v", allowed, err)
+	}
+	cursor := allowed.Page.NextCursor
+	if _, err := f.service.ListNodeMetrics(ctx, actor, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{Cursor: cursor}); err != nil {
+		t.Fatalf("group-scoped continuation: %v", err)
 	}
 	other := actor
 	other.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNodeGroup, ID: "61616161-6161-6161-6161-616161616161"}}
-	if _, err := f.service.ListNodeMetrics(ctx, other, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{}); !errors.Is(err, controltelemetry.ErrForbidden) {
-		t.Fatalf("other-group read = %v, want ErrForbidden", err)
+	if _, err := f.service.ListNodeMetrics(ctx, other, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{Cursor: cursor}); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("other-group continuation = %v, want ErrForbidden", err)
+	}
+	revoked := actor
+	revoked.Scopes = nil
+	if _, err := f.service.ListNodeMetrics(ctx, revoked, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{Cursor: cursor}); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("scope-revoked continuation = %v, want ErrForbidden", err)
 	}
 	// Moving the node out of the caller's group between pages also revokes continuation.
 	otherGroup, err := domain.NewNodeGroup("61616161-6161-6161-6161-616161616161", "moved-group", now)
@@ -265,7 +276,7 @@ func TestListNodeMetricsGroupScopeAndEmptyVisibility(t *testing.T) {
 	if err := f.store.Nodes().UpdateNode(ctx, moved); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.ListNodeMetrics(ctx, actor, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{}); !errors.Is(err, controltelemetry.ErrForbidden) {
-		t.Fatalf("moved-node group read = %v, want ErrForbidden", err)
+	if _, err := f.service.ListNodeMetrics(ctx, actor, app.MetricAggregateFilter{NodeID: f.nodeID}, app.PageRequest{Cursor: cursor}); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("moved-node continuation = %v, want ErrForbidden", err)
 	}
 }

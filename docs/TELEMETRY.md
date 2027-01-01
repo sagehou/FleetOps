@@ -52,7 +52,7 @@ Deliberately **not** delivered:
 |---|---|
 | Hardware-backed keys, attestation and mTLS client certificates | #30 follow-up (rotation, key history, signed operation authorization and hybrid TLS policy are delivered; see [IDENTITY.md](IDENTITY.md)) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
-| Cross-metric analytical queries beyond the node metrics read endpoint | #3 contract follow-up (policy-driven joint judgment, the server aggregate store and the #216 node metrics query are delivered; see below) |
+| Cross-metric analytical queries beyond the node metrics read endpoint | #3 contract follow-up (policy-driven joint judgment, the server aggregate store and the #216 server/API node metrics query are delivered; the CLI part of #216 remains open pending the human CLI credential contract in ADR-0012) |
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 | systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
@@ -427,6 +427,7 @@ The public cursor is an opaque ephemeral handle (`mc_…`) stored in a bounded i
 resolved interval. Unknown, expired, tampered, cross-query, cross-user and post-restart handles
 return `422 validation_failed` with `recovery: refresh_cursor`; the internal keyset cursor that
 contains labels and batch IDs is never returned or logged. A permission or scope revocation is
-rechecked on every continuation and fails with `403 permission_denied`. The CLI `node metrics`
-command sends one page and preserves `page_info`/`next_cursor` in JSON output; it never follows
-cursors automatically.
+rechecked on every continuation and fails with `403 permission_denied`. Issue #216 keeps the
+CLI part open: ADR-0012 (#142) leaves human CLI credentials unavailable pending a separate
+issuance/MFA/storage contract, so `fleetopsctl node metrics` reports `unauthenticated` without
+issuing a request and does not yet expose server pagination (`docs/CLI.md` records the gap).

@@ -735,9 +735,9 @@ func resourcePath(prefix, value, field string) (string, error) {
 // reports that authentication gap without issuing a request; when that credential contract
 // lands, the request implementation replaces this stub behind the same interface.
 //
-// The interface returns a generated DTO, so an implementation cannot invent a response shape
-// the contract does not define, and it takes no path or method argument, so it cannot become a
-// generic HTTP forwarder.
+// The interface returns generated DTOs and takes no path or method argument, so it cannot
+// become a generic HTTP forwarder. When the human CLI credential contract lands, the request
+// implementation and query/page types replace this placeholder seam together.
 type MetricsReader interface {
 	// NodeMetrics returns the rollups for one node within a window.
 	NodeMetrics(ctx context.Context, nodeID string, window MetricWindow) ([]generated.MetricBatchItem, error)
@@ -753,40 +753,6 @@ type MetricWindow struct {
 	To   time.Time
 	// Limit bounds the number of returned entries.
 	Limit int
-}
-
-// ContractGap reports an operation this CLI needs that API v1 does not define yet.
-type ContractGap struct {
-	// Operation is the operation name shown to the operator.
-	Operation string
-	// Method is the proposed HTTP method.
-	Method string
-	// Path is the proposed request path.
-	Path string
-	// Owners are the Issues that own the missing contract.
-	Owners []string
-}
-
-// Error implements error.
-func (g ContractGap) Error() string {
-	return fmt.Sprintf("%s needs %s %s, which API %s does not publish (owned by %s)",
-		g.Operation, g.Method, g.Path, Version, strings.Join(g.Owners, ", "))
-}
-
-// AsError converts the gap into the client error type.
-//
-// The code is the contract's `not_found`, which is exactly what a request to an unpublished
-// endpoint returns. Reusing it keeps one error vocabulary for scripts: a caller never needs a
-// CLI-only code to understand the failure.
-func (g ContractGap) AsError() *Error {
-	return &Error{
-		Kind:     KindAPI,
-		Code:     generated.ErrorCodeNotFound,
-		Status:   http.StatusNotFound,
-		Detail:   g.Error(),
-		Recovery: "none",
-		cause:    g,
-	}
 }
 
 // UnavailableMetrics is the MetricsReader used while the human CLI credential contract is absent.
