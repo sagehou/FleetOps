@@ -3106,6 +3106,38 @@ type TaskStep struct {
 	ProgressPercent *float64              `json:"progress_percent,omitempty"`
 }
 
+// TaskStepConfirmation is the generated Go form of the `TaskStepConfirmation` schema.
+// One-time short-lived permit for one fixed host write.
+type TaskStepConfirmation struct {
+	// Stable identifier for this single-use write permit.
+	// Canonical digest binding task, attempt, step, fixed sub-operation, operation,
+	// parameter hash, plan digests and the complete modified resource set.
+	ConfirmationID string       `json:"confirmation_id"`
+	BindingDigest  string       `json:"binding_digest"`
+	ExpiresAt      Timestamp    `json:"expires_at"`
+	AuditID        AuditEventID `json:"audit_id"`
+}
+
+// TaskStepConfirmationRequest is the generated Go form of the `TaskStepConfirmationRequest` schema.
+// Agent request to confirm one fixed host write before invoking the privileged helper. The
+// server recomputes the complete modified resource set from the frozen plan and the current
+// Resource Graph. A mismatch, graph drift, missing authorization, changed grant or expired
+// lease refuses the permit.
+type TaskStepConfirmationRequest struct {
+	// Fixed sub-operation index declared by the frozen plan. The client cannot extend it.
+	// Complete set of resources this write modifies, as derived from the frozen plan.
+	TaskID            TaskID          `json:"task_id"`
+	StepID            string          `json:"step_id"`
+	AgentID           AgentIdentityID `json:"agent_id"`
+	Attempt           int64           `json:"attempt"`
+	Operation         string          `json:"operation"`
+	ParametersHash    string          `json:"parameters_hash"`
+	PlanFingerprint   string          `json:"plan_fingerprint"`
+	PlanBindingDigest string          `json:"plan_binding_digest"`
+	SubOperation      int64           `json:"sub_operation"`
+	ResourceIds       []ResourceID    `json:"resource_ids"`
+}
+
 // TaskStepFailurePolicy is the generated Go form of the `TaskStepFailurePolicy` enum.
 // How a step failure propagates. The default stops the failed step and its dependents;
 // safe independent steps may continue. There is no implicit rollback.

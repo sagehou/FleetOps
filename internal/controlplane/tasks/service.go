@@ -2046,16 +2046,26 @@ func (s *Service) recordTransition(ctx context.Context, repos persistence.Reposi
 // and no free-form operator note. A task's content is evidence in its own right; duplicating it
 // into the audit chain would spread untrusted text into the one place that must stay verifiable.
 func (s *Service) recordAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, task domain.Task, trigger *string, detail map[string]any) error {
-	return s.recordAuditOutcome(ctx, repos, actor, action, contract.AuditOutcomeSuccess, task, trigger, detail)
+	_, err := s.appendAuditEvent(ctx, repos, actor, action, contract.AuditOutcomeSuccess, task, trigger, detail)
+	return err
 }
 
 // recordAuditOutcome appends one task audit event with an explicit outcome. It exists for the
 // decisions whose semantics are not "success": a denied request and an unresolved reconciliation
 // are facts the chain has to state, not refusals the chain should dress as successes.
 func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, outcome contract.AuditOutcome, task domain.Task, trigger *string, detail map[string]any) error {
+	_, err := s.appendAuditEvent(ctx, repos, actor, action, outcome, task, trigger, detail)
+	return err
+}
+
+// appendAuditEvent appends one task audit event with an explicit outcome and returns its id.
+//
+// The caller keeps the id inside the same transaction when the audit event is the durable
+// reference for another record, for example a one-time write confirmation.
+func (s *Service) appendAuditEvent(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, outcome contract.AuditOutcome, task domain.Task, trigger *string, detail map[string]any) (string, error) {
 	eventID, err := s.newID()
 	if err != nil {
-		return fmt.Errorf("generate task audit id: %w", err)
+		return "", fmt.Errorf("generate task audit id: %w", err)
 	}
 	now := s.Now()
 	auditActor := domain.AuditActor{
@@ -2077,7 +2087,7 @@ func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repo
 		if task.ClaimedByAgentID != nil {
 			attempt, err := repos.Tasks().LatestAttempt(ctx, task.ID)
 			if err != nil {
-				return err
+				return "", err
 			}
 			payload["attempt"] = attempt.Attempt
 			payload["agent_id"] = *task.ClaimedByAgentID
@@ -2112,8 +2122,10 @@ func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repo
 		planID := *task.PlanID
 		event.PlanID = &planID
 	}
-	_, err = s.auditTx.RecordTx(ctx, repos, event)
-	return err
+	if _, err := s.auditTx.RecordTx(ctx, repos, event); err != nil {
+		return "", err
+	}
+	return eventID, nil
 }
 
 // ---------------------------------------------------------------------------

@@ -2366,6 +2366,65 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/TaskId'
+      - name: stepId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+    post:
+      operationId: confirmTaskStep
+      tags: [operations]
+      summary: Confirm one fixed task write before a host side effect
+      description: |
+        Issues one short-lived, single-use write permission bound to the task, attempt, step,
+        fixed sub-operation, operation, parameter hash, plan digests and the complete set of
+        resources the write modifies. The server recomputes the effect set from the frozen plan
+        and current graph. Confirmation is available only while the task is running and the lease
+        is live; retries of the same key return the same unexpired permit with the same expiry,
+        while different content for the same key conflicts. A refusal or expired permit never
+        authorizes a host call.
+      security:
+        - agentSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/TaskStepConfirmationRequest'
+      responses:
+        '200':
+          description: Write confirmation issued or replayed.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/TaskStepConfirmation'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/agent/tasks/{taskId}/result:
     parameters:
       - name: taskId

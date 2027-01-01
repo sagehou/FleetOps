@@ -154,8 +154,9 @@ const (
 	// the audit action grammar the #33 chain validates. `task.transitioned` covers every
 	// accepted state change with the from/to pair in the detail; a separate action per state
 	// would make the action name a second copy of the state machine.
-	AuditActionTaskCreated      = "task.created"
-	AuditActionTaskTransitioned = "task.transitioned"
+	AuditActionTaskCreated        = "task.created"
+	AuditActionTaskTransitioned   = "task.transitioned"
+	AuditActionTaskWriteConfirmed = "task.write_confirmed"
 
 	// Plan and approval actions (Issue #25). The request action is separate from the decision
 	// actions so an approver's queue can be reconstructed from the chain without reading plan

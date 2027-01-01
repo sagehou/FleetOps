@@ -2170,6 +2170,22 @@
       ]
     },
     {
+      "operation_id": "confirmTaskStep",
+      "method": "POST",
+      "path": "/api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "confirmTotpEnrollment",
       "method": "POST",
       "path": "/api/v1/auth/mfa/totp/confirm",

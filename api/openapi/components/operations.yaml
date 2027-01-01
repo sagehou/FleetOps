@@ -445,6 +445,92 @@ schemas:
         items:
           $ref: '#/schemas/TaskStep'
 
+  TaskStepConfirmationRequest:
+    type: object
+    description: |
+      Agent request to confirm one fixed host write before invoking the privileged helper. The
+      server recomputes the complete modified resource set from the frozen plan and the current
+      Resource Graph. A mismatch, graph drift, missing authorization, changed grant or expired
+      lease refuses the permit.
+    required:
+      - task_id
+      - step_id
+      - agent_id
+      - attempt
+      - operation
+      - parameters_hash
+      - plan_fingerprint
+      - plan_binding_digest
+      - sub_operation
+      - resource_ids
+    additionalProperties: false
+    properties:
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      step_id:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[a-z0-9][a-z0-9_.-]*$'
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      attempt:
+        type: integer
+        minimum: 1
+      operation:
+        type: string
+        minLength: 1
+        maxLength: 128
+      parameters_hash:
+        type: string
+        minLength: 1
+        maxLength: 128
+      plan_fingerprint:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+      plan_binding_digest:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+      sub_operation:
+        type: integer
+        minimum: 0
+        maximum: 15
+        description: Fixed sub-operation index declared by the frozen plan. The client cannot extend it.
+      resource_ids:
+        type: array
+        minItems: 1
+        maxItems: 10
+        uniqueItems: true
+        description: Complete set of resources this write modifies, as derived from the frozen plan.
+        items:
+          $ref: './common.yaml#/schemas/ResourceId'
+
+  TaskStepConfirmation:
+    type: object
+    description: One-time short-lived permit for one fixed host write.
+    required: [confirmation_id, binding_digest, expires_at, audit_id]
+    additionalProperties: false
+    properties:
+      confirmation_id:
+        type: string
+        minLength: 1
+        maxLength: 64
+        description: Stable identifier for this single-use write permit.
+      binding_digest:
+        type: string
+        maxLength: 128
+        description: |
+          Canonical digest binding task, attempt, step, fixed sub-operation, operation,
+          parameter hash, plan digests and the complete modified resource set.
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      audit_id:
+        $ref: './common.yaml#/schemas/AuditEventId'
+
   TaskResultReport:
     type: object
     description: |

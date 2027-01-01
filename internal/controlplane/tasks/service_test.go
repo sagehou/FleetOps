@@ -35,6 +35,7 @@ const (
 	testUnitWriterRole    = "f0000000-0000-4000-8000-000000000001"
 	testPackageWriterRole = "f0000000-0000-4000-8000-000000000002"
 	testDockerWriterRole  = "f0000000-0000-4000-8000-000000000003"
+	testReloadWriterRole  = "f0000000-0000-4000-8000-000000000004"
 )
 
 // testNow is the fixed epoch for the service tests.
@@ -222,6 +223,8 @@ func testHostWriteRole(permission domain.Permission) (domain.CustomRoleID, strin
 		return testPackageWriterRole, "task-package-upgrader"
 	case domain.PermissionDockerContainerWrite:
 		return testDockerWriterRole, "task-container-writer"
+	case domain.PermissionSystemdDaemonReload:
+		return testReloadWriterRole, "task-daemon-reloader"
 	default:
 		panic("unsupported fixture host write permission: " + string(permission))
 	}

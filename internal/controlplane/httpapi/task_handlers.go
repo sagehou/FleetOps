@@ -261,6 +261,58 @@ func (s *Server) handleAgentTaskProgress(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusAccepted, apiTask(task))
 }
 
+// handleAgentTaskStepConfirmation issues one short-lived, single-use write permit for a
+// fixed step write. The body and the path must name the same task and step.
+func (s *Server) handleAgentTaskStepConfirmation(w http.ResponseWriter, r *http.Request) {
+	actor, raw, ok := s.agentBody(w, r, true)
+	if !ok {
+		return
+	}
+	var request generated.TaskStepConfirmationRequest
+	if err := decodeBody(raw, &request); err != nil {
+		problem(w, r, err)
+		return
+	}
+	if domain.TaskID(request.TaskID) != r.PathValue("taskId") {
+		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the body task_id does not match the path"))
+		return
+	}
+	if request.StepID != r.PathValue("stepId") {
+		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the body step_id does not match the path"))
+		return
+	}
+	if request.Attempt < 1 || request.Attempt > 1<<31 || request.SubOperation < 0 || request.SubOperation > 15 {
+		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "attempt or sub_operation is outside the declared range"))
+		return
+	}
+	resources := make([]domain.ResourceID, 0, len(request.ResourceIds))
+	for _, id := range request.ResourceIds {
+		resources = append(resources, domain.ResourceID(id))
+	}
+	confirmation, err := s.cfg.Tasks.ConfirmTaskStep(r.Context(), actor, app.TaskStepConfirmationRequest{
+		TaskID:            domain.TaskID(request.TaskID),
+		StepID:            request.StepID,
+		AgentID:           domain.AgentIdentityID(request.AgentID),
+		Attempt:           int(request.Attempt),
+		Operation:         request.Operation,
+		ParametersHash:    request.ParametersHash,
+		PlanFingerprint:   request.PlanFingerprint,
+		PlanBindingDigest: request.PlanBindingDigest,
+		SubOperation:      int(request.SubOperation),
+		ResourceIDs:       resources,
+	})
+	if err != nil {
+		problem(w, r, serviceError(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, generated.TaskStepConfirmation{
+		ConfirmationID: confirmation.ConfirmationID,
+		BindingDigest:  confirmation.BindingDigest,
+		ExpiresAt:      confirmation.ExpiresAt,
+		AuditID:        generated.AuditEventID(confirmation.AuditID),
+	})
+}
+
 // handleAgentTaskResult records one idempotent result.
 func (s *Server) handleAgentTaskResult(w http.ResponseWriter, r *http.Request) {
 	actor, raw, ok := s.agentBody(w, r, true)

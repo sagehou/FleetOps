@@ -260,6 +260,16 @@ type TaskRepository interface {
 	// ListTaskAttempts returns the lease history of one task in attempt order.
 	ListTaskAttempts(ctx context.Context, taskID domain.TaskID) ([]TaskAttempt, error)
 
+	// GetTaskStepConfirmation returns the durable write permit issued for one task, attempt,
+	// step and fixed sub-operation, or ErrNotFound. The composite identity makes a retried
+	// confirmation request return the original permit instead of issuing a second one.
+	GetTaskStepConfirmation(ctx context.Context, taskID domain.TaskID, attempt int,
+		stepID string, subOperation int) (TaskStepConfirmation, error)
+	// CreateTaskStepConfirmation inserts one write permit. The composite key and the unique
+	// confirmation id make a duplicate insert fail with ErrConflict instead of replacing a
+	// previously issued permit.
+	CreateTaskStepConfirmation(ctx context.Context, confirmation TaskStepConfirmation) error
+
 	// UnknownTasks returns up to limit oldest unknown tasks with automatic checks remaining.
 	// The service rechecks the budget inside the write transaction before appending a check.
 	UnknownTasks(ctx context.Context, limit int) ([]domain.Task, error)
@@ -272,6 +282,29 @@ type TaskRepository interface {
 	CountReconciliations(ctx context.Context, taskID domain.TaskID, kind string) (int, error)
 	// ListReconciliations returns one task's records in decision order.
 	ListReconciliations(ctx context.Context, taskID domain.TaskID) ([]TaskReconciliation, error)
+}
+
+// TaskStepConfirmation is one durable one-time write permit issued for a fixed step write (#291).
+//
+// The composite identity is (task, attempt, step, fixed sub-operation). A retry with the same
+// identity and the same content returns the stored permit; different content is a conflict. The
+// permit can never be reused for a different resource set and its expiry is fixed at issue time.
+type TaskStepConfirmation struct {
+	TaskID            domain.TaskID
+	Attempt           int
+	StepID            string
+	SubOperation      int
+	AgentID           domain.AgentIdentityID
+	Operation         string
+	ParametersHash    string
+	PlanFingerprint   string
+	PlanBindingDigest string
+	ResourceIDs       []domain.ResourceID
+	ConfirmationID    string
+	BindingDigest     string
+	AuditID           string
+	IssuedAt          domain.Timestamp
+	ExpiresAt         domain.Timestamp
 }
 
 // TaskReconciliation is one appended reconciliation record (#43).
