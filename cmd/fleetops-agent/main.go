@@ -104,6 +104,8 @@ func run(args []string, stdout io.Writer) error {
 		"restricted helper policy: required refuses without it, preferred keeps the agent's own adapters")
 	helperTimeout := fs.Duration("privileged-helper-timeout", 2*time.Minute,
 		"maximum duration of one restricted-helper round trip")
+	taskPolling := fs.Bool("task-polling", false,
+		"claim approved tasks through the stored signed Agent identity; keep off until the per-write confirmation of issue #291 is deployed")
 	driftFiles := fs.String("drift-files", "",
 		"comma-separated absolute paths whose configuration the Agent may fingerprint; empty "+
 			"disables file collection")
@@ -207,6 +209,7 @@ func run(args []string, stdout io.Writer) error {
 			ServerURL:         *server,
 			AllowInsecureHTTP: *allowInsecureHTTP,
 			TLSMode:           *tlsMode,
+			TaskPolling:       *taskPolling,
 		}, stdout)
 	}
 
@@ -255,6 +258,7 @@ func run(args []string, stdout io.Writer) error {
 		SystemdLifecycle:               systemdLifecycle,
 		SystemdDropin:                  systemdDropin,
 		PrivilegedHelper:               helperOptions,
+		TaskPolling:                    *taskPolling,
 		DeniedOperationUnits:           splitPatterns(*deniedUnits),
 		DeniedOperationContainers:      splitPatterns(*deniedContainers),
 		OperationStepTimeout:           *operationStepTimeout,

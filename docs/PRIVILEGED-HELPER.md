@@ -230,7 +230,8 @@ clock. The in-memory test sink has no restart guarantee.
 This protects the same signed invocation. An Agent can sign another request
 with a fresh nonce. The separately approved short-lived, one-use Control
 Plane permission must also bind the logical operation before #169 can start
-production polling. Revocation committed first must deny confirmation. An
+production polling; until then `-task-polling` stays off by default and must
+not be enabled. Revocation committed first must deny confirmation. An
 already issued permission has a bounded start window for one operation.
 An unknown outcome requires manual reconciliation.
 

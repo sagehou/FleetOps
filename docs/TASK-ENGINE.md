@@ -696,10 +696,15 @@ guard against repeating a side effect.
 
 ### Stored Agent transport (#169)
 
-The standalone Agent currently builds a signed HTTP client for telemetry but does
-not assign it to the task loop. The tests below inject that client in test code only.
-The signed loop uses temporary SQLite state, a temporary identity key and a
-loopback HTTP peer. All host effects are simulated.
+The standalone Agent builds one signed HTTP client from the enrolled identity and
+key and uses it for telemetry, configuration and, with the explicit `-task-polling`
+opt-in, task polling (#169). The runtime assigns that client to the task loop only
+when polling is opted in; an explicitly injected client keeps precedence and needs
+no flag. Task polling stays off by default so production polling remains disabled
+until #291's per-write confirmation is deployed. An Agent with no enrolled identity
+has no task transport and does not poll. The signed loop uses temporary SQLite
+state, a temporary identity key and a loopback HTTP peer. All host effects are
+simulated.
 
 - `TestSignedClaimRefreshesCapabilities` checks the next signed claim after
   applying, narrowing, rejecting a stale revision and restoring a policy.
@@ -727,7 +732,8 @@ loopback HTTP peer. All host effects are simulated.
   leaves the local attempt started. After reopening the data directory, another
   403 must cause no report or execution. A subsequent replay of the same lease
   produces an unknown result without executing twice. The peer scripts that 403,
-  so this case does not establish server-side revocation of held leases.
+  so this case does not establish server-side revocation of held leases. The test
+  helper never injects a task client: `withStoredTransport` must supply it.
 - `TestStoredTaskStartupGuards` checks that an unenrolled Agent skips the task job,
   an enrolled Agent with a missing key refuses startup without replacing it, and
   an injected signed client cannot poll when the required helper is unavailable.
@@ -737,7 +743,16 @@ loopback HTTP peer. All host effects are simulated.
   package upgrades are omitted. Signed non-empty queue tests separately verify
   server intersection, validation, and selection behind 33 unsupported tasks.
 - `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
-  disables polling and an injected client takes precedence.
+  disables polling even with the stored task client present, and an injected client
+  takes precedence.
+- `TestTaskPollingRequiresStoredKey` opts in to polling and opens an enrolled Agent
+  with no executor: the health report must say `disabled_no_executor`, which is only
+  reachable after the runtime built the task client from the stored key.
+- `TestTaskPollingDisabledAtStartup` keeps the four states distinct:
+  `disabled_polling_off` without the opt-in, `disabled_no_transport` when an opted-in
+  Agent has no enrollment, `disabled_no_identity` for an injected client without an
+  enrollment record and `disabled_no_executor` for an enrolled Agent without an
+  executor.
 
 In the integration job, `TestMCPProductTransport` enrolls the Agent binary and
 uses its stored key with the signed HTTP client and an explicitly constructed
@@ -753,11 +768,19 @@ checks the matching result, approval fingerprint, target, inactive-to-active
 readback, three Control Plane audit transitions and no second restart on repoll.
 No host command runs.
 
-The integration test constructs the loop and helper client explicitly. The
-separate journal test covers normal close and reopen. Neither exercises
-standalone polling, the packaged helper service or power-loss recovery. Production
-activation still requires enforcement of ADR-0011 (#289–#291) and verification
-of the full startup path (#169). These tests do not approve host writes.
+`TestMCPProductTransport` constructs the loop and helper client explicitly. The
+separate `TestAgentStartupSignedTask` case opens the production runtime from the
+enrolled data directory without injecting a task client, enables the explicit
+`TaskPolling` opt-in, connects the required restricted helper over its Unix socket
+and lets the runtime claim, run and report one approved restart through the signed
+stored transport. A capability-only claim
+must be audited as denied with no lease and only the helper handshake recorded;
+after the explicit `systemd.unit.write` grant one restart must succeed with matching
+helper acceptance and result records and three Control Plane audit transitions.
+Restarting the runtime must run the new approved task once and leave the finished
+task and its helper records unchanged. These tests still do not exercise the
+packaged helper service or power-loss recovery, and they do not approve host writes
+for a real host.
 
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent

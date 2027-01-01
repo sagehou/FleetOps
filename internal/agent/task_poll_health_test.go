@@ -85,15 +85,19 @@ func requirePollDetail(t *testing.T, runtime *Runtime, want string) {
 
 func TestTaskPollingDisabledAtStartup(t *testing.T) {
 	t.Parallel()
-	for _, detail := range []string{"disabled_no_transport", "disabled_no_identity", "disabled_no_executor"} {
+	for _, detail := range []string{"disabled_polling_off", "disabled_no_transport", "disabled_no_identity", "disabled_no_executor"} {
 		t.Run(detail, func(t *testing.T) {
 			directory := t.TempDir()
 			client := &fakeTaskClient{}
 			options := Options{}
-			if detail != "disabled_no_transport" {
+			switch detail {
+			case "disabled_no_transport":
+				// Opted in, but the Agent is not enrolled so no signed client exists.
+				options.TaskPolling = true
+			case "disabled_no_identity":
 				options.TaskClient = client
-			}
-			if detail == "disabled_no_executor" {
+			case "disabled_no_executor":
+				options.TaskClient = client
 				seedPollIdentity(t, directory)
 				options.Fetcher = pollTestFetcher{}
 			}
@@ -111,15 +115,54 @@ func TestTaskPollingDisabledAtStartup(t *testing.T) {
 	}
 }
 
+// CheckLocal must forward the opt-in, otherwise -check reports polling off even
+// when the operator asked for it and the stored client was never built.
+func TestCheckLocalPreservesTaskPollingOptIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		polling bool
+		want    string
+	}{
+		{name: "default off", polling: false, want: "disabled_polling_off"},
+		{name: "stored client wired", polling: true, want: "disabled_no_executor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			seedPollIdentity(t, directory)
+			if _, _, err := identity.NewFileStore(directory).LoadOrCreate(); err != nil {
+				t.Fatalf("create test key: %v", err)
+			}
+			report, err := CheckLocal(context.Background(), Options{
+				DataDir:     directory,
+				Logger:      slog.New(slog.DiscardHandler),
+				ServerURL:   "https://control.invalid",
+				TaskPolling: tc.polling,
+			})
+			if err != nil {
+				t.Fatalf("CheckLocal: %v", err)
+			}
+			if report.State != contract.HealthStateOk {
+				t.Fatalf("readiness = %q, want ok", report.State)
+			}
+			component := report.Capabilities[config.LoopTaskPoll]
+			if component.Detail != tc.want || component.State != contract.HealthStateUnavailable {
+				t.Fatalf("task_poll = %+v, want %s (unavailable)", component, tc.want)
+			}
+		})
+	}
+}
+
 func TestTaskPollingRequiresStoredKey(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
 	seedPollIdentity(t, directory)
 	ctx := context.Background()
 	options := Options{
-		DataDir:   directory,
-		Logger:    slog.New(slog.DiscardHandler),
-		ServerURL: "https://control.invalid",
+		DataDir:     directory,
+		Logger:      slog.New(slog.DiscardHandler),
+		ServerURL:   "https://control.invalid",
+		TaskPolling: true,
 	}
 	runtime, err := New(ctx, options)
 	if runtime != nil {
@@ -134,8 +177,11 @@ func TestTaskPollingRequiresStoredKey(t *testing.T) {
 	if _, _, err := identity.NewFileStore(directory).LoadOrCreate(); err != nil {
 		t.Fatalf("create test key: %v", err)
 	}
+	// The stored key now also signs task polling, so the detail advances past
+	// disabled_no_transport. Without a host executor the loop stays out of the
+	// scheduler, and reaching this detail proves the runtime built the task client.
 	reopened := openPollRuntime(t, directory, options)
-	requirePollDetail(t, reopened, "disabled_no_transport")
+	requirePollDetail(t, reopened, "disabled_no_executor")
 	if reopened.telemetryManager == nil {
 		t.Fatal("stored telemetry transport was not configured")
 	}

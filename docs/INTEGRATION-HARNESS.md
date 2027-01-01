@@ -244,6 +244,23 @@ stream with a new id, and revoking the Agent identity ends the stream with the g
 result. Package tests add the buffering-proxy, host-bound-address, lease-limit and viewer
 metrics-separation cases.
 
+### Agent startup task execution (Issue #169)
+
+`e2e/agent-startup-signed-task` starts the production Agent runtime from the
+enrolled data directory without injecting a task client, with the explicit
+`TaskPolling` opt-in, so the runtime must build the signed transport from the stored
+identity and key. It enrolls the real Agent binary, grants the discovery and
+telemetry capabilities plus `systemd_lifecycle` with no host write permission, and
+starts the runtime against the
+real Control Plane binary and a restricted helper on a private Unix socket whose
+host simulates one `nginx.service` unit. The first approved task must be refused
+with an audited denial, no lease and only the helper handshake in its audit log.
+After the explicit `systemd.unit.write` grant the runtime must claim, checkpoint,
+restart the unit once through the helper and report a matching result. The helper
+audit records must carry the same request, step, plan fingerprint and binding.
+Restarting the runtime with a second approved task must execute that task once and
+leave the finished task and its helper records unchanged. No host command runs.
+
 ### Focused runs
 
 `FLEETOPS_HARNESS_CASE_FILTER` lets a job that owns one slice run only its named cases

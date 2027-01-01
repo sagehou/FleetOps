@@ -109,10 +109,17 @@ type Options struct {
 	// Rotation enables automatic Agent key rotation when its Client is set. The runtime fills
 	// the identity identifiers from durable state when it builds the signed transport.
 	Rotation *RotationOptions
-	// TaskClient is the signed Agent transport the task polling loop claims through. It is
-	// optional for the same reason as Uploader: an Agent with no signed transport cannot claim
-	// work, and must not pretend it is idle on purpose.
+	// TaskClient is the signed Agent transport the task polling loop claims through. An
+	// explicitly supplied client takes precedence and enables polling on its own. Without
+	// one, the runtime builds the client from the stored enrollment identity and key only
+	// when TaskPolling opts in (#169). An Agent with no signed transport cannot claim work,
+	// and must not pretend it is idle on purpose.
 	TaskClient telemetry.TaskClient
+	// TaskPolling opts the standalone Agent in to claiming work through the signed client
+	// the runtime builds from the stored enrollment identity and key (#169). It is off by
+	// default so production polling stays disabled until #291's per-write confirmation is
+	// deployed; an explicitly supplied TaskClient does not require it.
+	TaskPolling bool
 	// TaskExecutor runs claimed work. Without an executor the loop claims nothing, because an
 	// Agent that takes a lease on work it cannot perform strands it until the lease expires.
 	TaskExecutor TaskExecutor
@@ -328,6 +335,8 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	// Report the first missing prerequisite. Task polling is optional, so a disabled
 	// component does not change process liveness or database/config readiness.
 	switch {
+	case options.TaskClient == nil && !options.TaskPolling:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_polling_off")
 	case options.TaskClient == nil:
 		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_transport")
 	case taskLoop == nil:
@@ -390,6 +399,7 @@ func CheckLocal(ctx context.Context, options Options) (health.Report, error) {
 		ServerURL:         options.ServerURL,
 		AllowInsecureHTTP: options.AllowInsecureHTTP,
 		TLSMode:           options.TLSMode,
+		TaskPolling:       options.TaskPolling,
 	})
 	if err != nil {
 		return health.Report{}, err
@@ -565,7 +575,7 @@ func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, n
 	return nil
 }
 
-// withStoredTransport builds the signed telemetry and configuration transport from the
+// withStoredTransport builds the signed telemetry, configuration and task transport from the
 // identity and key that `fleetops-agent enroll` stored locally.
 //
 // A missing identity is normal before enrollment: the Agent still starts, reports local
@@ -573,7 +583,7 @@ func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, n
 // server URL is a broken install, so it fails at startup instead of silently running with
 // telemetry disabled while an operator believes the Agent is reporting.
 func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Options, error) {
-	if options.Uploader != nil && options.Fetcher != nil {
+	if options.Uploader != nil && options.Fetcher != nil && (!options.TaskPolling || options.TaskClient != nil) {
 		return options, nil
 	}
 	stored, err := state.NewIdentityStore(db).Load(ctx)
@@ -624,6 +634,12 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 	}
 	if options.LogClient == nil {
 		options.LogClient = client
+	}
+	if options.TaskClient == nil && options.TaskPolling {
+		// The task loop uses the same signed client as telemetry: the enrolled identity and
+		// disk key are the only credential a standalone Agent has. The explicit opt-in keeps
+		// production polling off until #291's per-write confirmation is deployed (#169).
+		options.TaskClient = client
 	}
 	if options.Rotation == nil {
 		options.Rotation = &RotationOptions{
