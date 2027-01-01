@@ -115,7 +115,7 @@ increment successful runs or change overall readiness or liveness.
 | Detail | Meaning |
 | --- | --- |
 | `disabled_polling_off` | Task polling is not enabled: neither an explicit task client nor `-task-polling` was supplied. This is the standalone default. |
-| `disabled_no_transport` | Polling is enabled but no signed task client exists: the Agent is not enrolled or no Control Plane URL is known. |
+| `disabled_no_transport` | Polling is enabled but no signed task client exists: the Agent is not enrolled. An enrolled Agent without a Control Plane URL fails startup instead. |
 | `disabled_no_identity` | An explicitly supplied task client is present but the local enrollment record is missing. |
 | `disabled_no_executor` | An enrolled Agent has a signed task client but no executor for its configured adapters. |
 | `enabled` | The client, identity, executor and local attempt ledger are present. |

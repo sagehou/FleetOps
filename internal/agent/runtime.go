@@ -399,6 +399,7 @@ func CheckLocal(ctx context.Context, options Options) (health.Report, error) {
 		ServerURL:         options.ServerURL,
 		AllowInsecureHTTP: options.AllowInsecureHTTP,
 		TLSMode:           options.TLSMode,
+		TaskPolling:       options.TaskPolling,
 	})
 	if err != nil {
 		return health.Report{}, err

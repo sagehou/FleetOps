@@ -61,7 +61,7 @@ func (u *agentStartupUnit) Run(_ context.Context, argv []string) ([]byte, error)
 		}
 		return []byte("Id=nginx.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n"), nil
 	case "restart":
-		if len(argv) < 3 || argv[len(argv)-2] != "--" || argv[len(argv)-1] != "nginx.service" {
+		if len(argv) != 4 || !strings.HasPrefix(argv[1], "--no-ask-") || argv[2] != "--" || argv[3] != "nginx.service" {
 			return nil, fmt.Errorf("unexpected restart argv: %v", argv)
 		}
 		u.restarts++

@@ -115,6 +115,44 @@ func TestTaskPollingDisabledAtStartup(t *testing.T) {
 	}
 }
 
+// CheckLocal must forward the opt-in, otherwise -check reports polling off even
+// when the operator asked for it and the stored client was never built.
+func TestCheckLocalPreservesTaskPollingOptIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		polling bool
+		want    string
+	}{
+		{name: "default off", polling: false, want: "disabled_polling_off"},
+		{name: "stored client wired", polling: true, want: "disabled_no_executor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			seedPollIdentity(t, directory)
+			if _, _, err := identity.NewFileStore(directory).LoadOrCreate(); err != nil {
+				t.Fatalf("create test key: %v", err)
+			}
+			report, err := CheckLocal(context.Background(), Options{
+				DataDir:     directory,
+				Logger:      slog.New(slog.DiscardHandler),
+				ServerURL:   "https://control.invalid",
+				TaskPolling: tc.polling,
+			})
+			if err != nil {
+				t.Fatalf("CheckLocal: %v", err)
+			}
+			if report.State != contract.HealthStateOk {
+				t.Fatalf("readiness = %q, want ok", report.State)
+			}
+			component := report.Capabilities[config.LoopTaskPoll]
+			if component.Detail != tc.want || component.State != contract.HealthStateUnavailable {
+				t.Fatalf("task_poll = %+v, want %s (unavailable)", component, tc.want)
+			}
+		})
+	}
+}
+
 func TestTaskPollingRequiresStoredKey(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
