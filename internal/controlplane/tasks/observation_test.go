@@ -3,7 +3,6 @@ package tasks_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -338,21 +337,63 @@ func TestUnknownObservationQuerySkipsIneligibleTasks(t *testing.T) {
 	if err != nil || len(tasks) != 1 || tasks[0].ID != eligibleTask.ID {
 		t.Fatalf("eligible observation tasks = %+v err=%v", tasks, err)
 	}
-	for index := 0; index < domain.MaxRemoteUnknownObservations; index++ {
+	insertRow := func(id, status string, requestedAt, validUntil, completedAt any) {
+		t.Helper()
 		if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO unknown_observations
 			(id, task_id, attempt, node_id, agent_id, plan_fingerprint, operation, validator,
-			 target_resource_ids, status, requested_at, valid_until, created_at, updated_at)
+			 target_resource_ids, status, requested_at, valid_until, completed_at, result_status,
+			 created_at, updated_at)
 			VALUES (?, ?, 1, ?, ?, ?, 'systemd.unit.restart', 'systemd_unit_state', '["target"]',
-			 'pending', ?, ?, ?, ?)`,
-			fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", index),
-			eligibleTask.ID, testNodeID, testAgentID, eligibleTask.PlanFingerprint,
-			now.Format(time.RFC3339Nano), now.Add(time.Minute).Format(time.RFC3339Nano),
-			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			 ?, ?, ?, ?, '', ?, ?)`,
+			id, eligibleTask.ID, testNodeID, testAgentID, eligibleTask.PlanFingerprint, status,
+			requestedAt, validUntil, completedAt, requestedAt, requestedAt); err != nil {
+			t.Fatalf("insert observation %s: %v", id, err)
+		}
+	}
+	clearRows := func() {
+		t.Helper()
+		if _, err := h.store.Database().Writer().ExecContext(ctx,
+			`DELETE FROM unknown_observations WHERE task_id = ?`, eligibleTask.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
+	oldCompleted := now.Add(-domain.ObservationRetryBackoff * 2).Format(time.RFC3339Nano)
+	oldValidUntil := now.Add(-domain.ObservationRetryBackoff).Format(time.RFC3339Nano)
+	insertRow("00000000-0000-4000-8000-000000000001", "expired",
+		oldCompleted, oldValidUntil, oldCompleted)
+	tasks, err = h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("one old terminal observation should not exhaust budget: %+v err=%v", tasks, err)
+	}
+	insertRow("00000000-0000-4000-8000-000000000002", "expired",
+		oldCompleted, oldValidUntil, oldCompleted)
 	tasks, err = h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
 	if err != nil || len(tasks) != 0 {
-		t.Fatalf("exhausted task still eligible: %+v err=%v", tasks, err)
+		t.Fatalf("budget-exhausted task still eligible: %+v err=%v", tasks, err)
+	}
+	clearRows()
+	insertRow("00000000-0000-4000-8000-000000000003", "pending",
+		now.Format(time.RFC3339Nano), now.Add(time.Minute).Format(time.RFC3339Nano), nil)
+	tasks, err = h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
+	if err != nil || len(tasks) != 0 {
+		t.Fatalf("active pending observation task still eligible: %+v err=%v", tasks, err)
+	}
+	clearRows()
+	recent := now.Add(-time.Second).Format(time.RFC3339Nano)
+	insertRow("00000000-0000-4000-8000-000000000004", "expired",
+		recent, now.Format(time.RFC3339Nano), recent)
+	tasks, err = h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
+	if err != nil || len(tasks) != 0 {
+		t.Fatalf("backoff task still eligible: %+v err=%v", tasks, err)
+	}
+	clearRows()
+	if _, err := h.store.Database().Writer().ExecContext(ctx, `UPDATE agent_identities
+		SET status = 'revoked', revoked_at = ?, updated_at = ? WHERE id = ?`,
+		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), testAgentID); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err = h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
+	if err != nil || len(tasks) != 0 {
+		t.Fatalf("revoked-Agent task still eligible: %+v err=%v", tasks, err)
 	}
 }
