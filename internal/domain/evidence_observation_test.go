@@ -39,7 +39,7 @@ func TestObservationEvidenceReferenceValidation(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			candidate := valid
-			copy.Findings = append([]ObservationFinding(nil), valid.Findings...)
+			candidate.Findings = append([]ObservationFinding(nil), valid.Findings...)
 			test.mutate(&candidate)
 			if err := candidate.Validate(); err == nil {
 				t.Fatalf("invalid reference accepted: %+v", candidate)
