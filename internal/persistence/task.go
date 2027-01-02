@@ -285,7 +285,7 @@ type TaskRepository interface {
 
 	// UnknownObservationTasks returns up to limit unknown tasks for the independent remote
 	// observation scheduling pass, regardless of the local automatic-check budget.
-	UnknownObservationTasks(ctx context.Context, limit int) ([]domain.Task, error)
+	UnknownObservationTasks(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
 	// CreateUnknownObservation inserts one read-only observation request.
 	CreateUnknownObservation(ctx context.Context, observation domain.UnknownObservation) error
 	// ClaimUnknownObservations transitions up to limit pending requests for one Agent to

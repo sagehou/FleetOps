@@ -248,11 +248,36 @@ func scanObservationRow(row observationScanner) (domain.UnknownObservation, erro
 	return observation, nil
 }
 
-// UnknownObservationTasks lists unknown tasks for the independent remote observation sweep.
-func (t *taskRepo) UnknownObservationTasks(ctx context.Context, limit int) ([]domain.Task, error) {
+// UnknownObservationTasks lists unknown tasks eligible for the independent remote observation
+// sweep: supported operation family, exact resource targets, active same-node Agent on the latest
+// attempt, remote budget remaining, no active request and no terminal request inside backoff.
+func (t *taskRepo) UnknownObservationTasks(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error) {
+	backoffCutoff := formatTime(now.Add(-domain.ObservationRetryBackoff))
 	rows, err := t.r.read().QueryContext(ctx, `SELECT `+taskColumns+`
-		FROM tasks t WHERE t.status = 'unknown'
-		ORDER BY t.updated_at, t.id LIMIT ?`, clampTaskLimit(limit))
+		FROM tasks t
+		WHERE t.status = 'unknown'
+		  AND (t.type LIKE 'systemd.%' OR t.type LIKE 'docker.%' OR t.type LIKE 'compose.%')
+		  AND (SELECT COUNT(*) FROM unknown_observations o WHERE o.task_id = t.id) < ?
+		  AND EXISTS (SELECT 1 FROM json_each(t.targets)
+		               WHERE json_extract(value, '$.scope_type') = 'resource')
+		  AND EXISTS (SELECT 1 FROM task_attempts a
+		               JOIN agent_identities ai ON ai.id = a.agent_id
+		              WHERE a.task_id = t.id
+		                AND a.attempt = (SELECT MAX(attempt) FROM task_attempts WHERE task_id = t.id)
+		                AND ai.status = 'active'
+		                AND ai.node_id = (SELECT json_extract(value, '$.scope_id')
+		                                    FROM json_each(t.targets)
+		                                   WHERE json_extract(value, '$.scope_type') = 'node' LIMIT 1))
+		  AND NOT EXISTS (SELECT 1 FROM unknown_observations o
+		                   WHERE o.task_id = t.id
+		                     AND o.status IN ('pending', 'dispatched')
+		                     AND o.valid_until > ?)
+		  AND NOT EXISTS (SELECT 1 FROM unknown_observations o
+		                   WHERE o.task_id = t.id
+		                     AND o.status IN ('completed', 'failed', 'expired')
+		                     AND o.completed_at > ?)
+		ORDER BY t.updated_at, t.id LIMIT ?`,
+		domain.MaxRemoteUnknownObservations, formatTime(now), backoffCutoff, clampTaskLimit(limit))
 	if err != nil {
 		return nil, mapError(err)
 	}

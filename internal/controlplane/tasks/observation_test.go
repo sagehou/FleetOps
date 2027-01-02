@@ -3,7 +3,9 @@ package tasks_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -11,9 +13,10 @@ import (
 	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
-func insertObservationPlan(t *testing.T, h *harness, risk domain.RiskLevel) (domain.Task, domain.ResourceID) {
+func insertObservationPlan(t *testing.T, h *harness) (domain.Task, domain.ResourceID) {
 	t.Helper()
 	ctx := context.Background()
+	risk := contract.RiskLevelHigh
 	unitID := resourceid.Unit(testNodeID, "nginx.service")
 	targets := []domain.ResourceScope{
 		{Type: contract.ScopeTypeNode, ID: testNodeID},
@@ -41,13 +44,14 @@ func insertObservationPlan(t *testing.T, h *harness, risk domain.RiskLevel) (dom
 		t.Fatal(err)
 	}
 	expires := testNow.Add(window.Duration()).UTC().Format("2006-01-02T15:04:05.000000000Z")
-	approvalID := "ab" + testPlanID[2:8] + "-cccc-4ccc-8ccc-" + testPlanID[24:]
+	planID := testSecondPlan
+	approvalID := "ab" + planID[2:8] + "-cccc-4ccc-8ccc-" + planID[24:]
 	if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance, approval_id)
 		VALUES (?, 'systemd.unit.restart', ?, 'approved', ?, ?, ?, '{}', 1, 0, 'user', ?, ?, ?, ?, ?, ?)`,
-		testPlanID, string(risk), fingerprint, targetsJSON, steps, testUserID, instant, expires,
+		planID, string(risk), fingerprint, targetsJSON, steps, testUserID, instant, expires,
 		plan.TargetKey, provenance, approvalID); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +61,7 @@ func insertObservationPlan(t *testing.T, h *harness, risk domain.RiskLevel) (dom
 		 decision_reason, step_up_method, step_up_at, self_approved, emergency_override,
 		 created_at, updated_at)
 		VALUES (?, ?, ?, ?, 'granted', 'user', ?, ?, ?, 'user', ?, ?, 'fixture', 'totp', ?, 0, 'null', ?, ?)`,
-		approvalID, testPlanID, fingerprint, string(risk), testUserID, instant, expires,
+		approvalID, planID, fingerprint, string(risk), testUserID, instant, expires,
 		testUserID, instant, instant, instant, instant); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +81,7 @@ func insertObservationPlan(t *testing.T, h *harness, risk domain.RiskLevel) (dom
 	if _, err := h.store.Telemetry().ApplyInventoryReport(ctx, report, h.clock.Now(), domain.RelationshipPolicy{}); err != nil {
 		t.Fatalf("seed observation inventory: %v", err)
 	}
-	task := h.submitUnknown(t, testPlanID)
+	task := h.submitUnknown(t, planID)
 	return task, unitID
 }
 
@@ -85,7 +89,7 @@ func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := newHarness(t)
-	task, unitID := insertObservationPlan(t, h, contract.RiskLevelHigh)
+	task, unitID := insertObservationPlan(t, h)
 	before := h.clock.Now()
 	if _, err := h.engine.SweepUnknownOutcomes(ctx, before); err != nil {
 		t.Fatal(err)
@@ -142,6 +146,11 @@ func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
 	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, invalid); !isAuthCode(err, app.AuthCodeValidationFailed) {
 		t.Fatalf("out-of-target finding = %v, want validation_failed", err)
 	}
+	invalidCode := result
+	invalidCode.ErrorCode = "Bad:Code"
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, invalidCode); !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("invalid error code = %v, want validation_failed", err)
+	}
 	wrongBinding := result
 	wrongBinding.Attempt = 2
 	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, wrongBinding); !isAuthCode(err, app.AuthCodeValidationFailed) {
@@ -159,6 +168,14 @@ func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
 	duplicate, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, result)
 	if err != nil || !duplicate.Accepted || !duplicate.Duplicate || duplicate.Status != domain.ObservationStatusCompleted {
 		t.Fatalf("duplicate report = %+v err=%v", duplicate, err)
+	}
+	zoned := result
+	zoned.ObservedAt = result.ObservedAt.In(time.FixedZone("UTC+1", 3600))
+	zoned.Findings = append([]domain.ObservationFinding(nil), result.Findings...)
+	zoned.Findings[0].ObservedAt = result.Findings[0].ObservedAt.In(time.FixedZone("UTC+1", 3600))
+	duplicateZoned, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, zoned)
+	if err != nil || !duplicateZoned.Duplicate {
+		t.Fatalf("same-instant duplicate with offset = %+v err=%v", duplicateZoned, err)
 	}
 	changed := result
 	changed.Findings[0].State = map[string]string{"active_state": "inactive"}
@@ -219,7 +236,7 @@ func TestUnknownObservationExpiryBackoffBudgetAndLateResult(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := newHarness(t)
-	task, unitID := insertObservationPlan(t, h, contract.RiskLevelHigh)
+	task, unitID := insertObservationPlan(t, h)
 	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +293,7 @@ func TestObservationRemoteBudgetSurvivesLocalCheckExhaustion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := newHarness(t)
-	task, _ := insertObservationPlan(t, h, contract.RiskLevelHigh)
+	task, _ := insertObservationPlan(t, h)
 	for attempt := 0; attempt < domain.MaxAutomaticUnknownChecks; attempt++ {
 		if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
 			t.Fatal(err)
@@ -305,5 +322,37 @@ func TestObservationRemoteBudgetSurvivesLocalCheckExhaustion(t *testing.T) {
 	observations, err = h.store.Tasks().ListUnknownObservations(ctx, task.ID)
 	if err != nil || len(observations) != domain.MaxRemoteUnknownObservations {
 		t.Fatalf("remote observations after local budget exhausted = %+v err=%v", observations, err)
+	}
+}
+
+func TestUnknownObservationQuerySkipsIneligibleTasks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	// A node-only task has no exact resource target and cannot be observed remotely.
+	h.insertApprovedPlanWithApproval(t, testPlanID, contract.RiskLevelHigh)
+	h.submitUnknown(t, testPlanID)
+	eligibleTask, _ := insertObservationPlan(t, h)
+	now := h.clock.Now()
+	tasks, err := h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
+	if err != nil || len(tasks) != 1 || tasks[0].ID != eligibleTask.ID {
+		t.Fatalf("eligible observation tasks = %+v err=%v", tasks, err)
+	}
+	for index := 0; index < domain.MaxRemoteUnknownObservations; index++ {
+		if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO unknown_observations
+			(id, task_id, attempt, node_id, agent_id, plan_fingerprint, operation, validator,
+			 target_resource_ids, status, requested_at, valid_until, created_at, updated_at)
+			VALUES (?, ?, 1, ?, ?, ?, 'systemd.unit.restart', 'systemd_unit_state', '["target"]',
+			 'pending', ?, ?, ?, ?)`,
+			fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", index),
+			eligibleTask.ID, testNodeID, testAgentID, eligibleTask.PlanFingerprint,
+			now.Format(time.RFC3339Nano), now.Add(time.Minute).Format(time.RFC3339Nano),
+			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks, err = h.store.Tasks().UnknownObservationTasks(ctx, now, 100)
+	if err != nil || len(tasks) != 0 {
+		t.Fatalf("exhausted task still eligible: %+v err=%v", tasks, err)
 	}
 }

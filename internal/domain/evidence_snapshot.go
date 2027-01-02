@@ -639,6 +639,22 @@ func (r NodeStatusEvidenceReference) Validate() error {
 	return nil
 }
 
+func validObservationEvidenceCode(value string) bool {
+	if value == "" || len(value) > 64 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for index := 1; index < len(value); index++ {
+		ch := value[index]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+		case ch == '_' || ch == '.' || ch == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // ObservationEvidenceReference is the frozen reference to one completed Agent read-only
 // observation. It uses the existing resource_snapshot kind so evidence schema storage does not
 // need a new kind while preserving the observed source time and structured fields.
@@ -670,6 +686,9 @@ func (r ObservationEvidenceReference) Validate() error {
 	}
 	if len(r.ErrorCode) > 64 {
 		return errors.New("observation evidence error code is too long")
+	}
+	if r.ErrorCode != "" && !validObservationEvidenceCode(r.ErrorCode) {
+		return errors.New("observation evidence error code has an invalid format")
 	}
 	switch r.Status {
 	case ObservationResultObserved, ObservationResultUnavailable, ObservationResultFailed:

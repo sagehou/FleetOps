@@ -597,7 +597,7 @@ func (s *Service) SweepUnknownOutcomes(ctx context.Context, now domain.Timestamp
 // sweepUnknownObservations runs independently of the local automatic-check budget so the
 // persisted remote observation budget and backoff are actually reachable after local checks stop.
 func (s *Service) sweepUnknownObservations(ctx context.Context, now domain.Timestamp) error {
-	tasks, err := s.store.Tasks().UnknownObservationTasks(ctx, SweepBatch)
+	tasks, err := s.store.Tasks().UnknownObservationTasks(ctx, now, SweepBatch)
 	if err != nil {
 		return fmt.Errorf("list observation tasks: %w", err)
 	}
