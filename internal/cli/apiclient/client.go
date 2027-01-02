@@ -344,8 +344,9 @@ func (c *Client) doWithBody(ctx context.Context, method, path string, query url.
 
 // transportError normalizes a transport failure so callers see one error type.
 //
-// A connection that never produced a response is safe to retry: the request either never
-// arrived or its reply was lost, and every operation this client performs is a read.
+// A connection that never produced a response is retryable only when the caller can safely
+// resend the same request; a mutating reconcile call must reuse its idempotency key so a lost
+// reply replays the stored decision instead of appending another one.
 func transportError(err error) *Error {
 	return &Error{
 		Kind:      KindTransport,
@@ -731,17 +732,17 @@ func (c *Client) ReconcileTask(ctx context.Context, taskID string, request gener
 		return task, err
 	}
 	path += "/reconciliations"
-	key := strings.TrimSpace(idempotencyKey)
-	if len(key) < 8 || len(key) > 128 {
+	if len(idempotencyKey) < 8 || len(idempotencyKey) > 128 || !validIdempotencyKey(idempotencyKey) {
 		return task, &Error{
 			Kind:   KindAPI,
 			Code:   generated.ErrorCodeValidationFailed,
-			Detail: "idempotency key must be between 8 and 128 characters",
+			Detail: "idempotency key must be 8..128 characters from [A-Za-z0-9_.:-]",
 			InvalidParams: []generated.InvalidParam{{
-				Name: "Idempotency-Key", Code: "out_of_range", Expected: ptr("8..128"),
+				Name: "Idempotency-Key", Code: "invalid_format", Expected: ptr("^[A-Za-z0-9_.:-]{8,128}$"),
 			}},
 		}
 	}
+	key := idempotencyKey
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return task, err
@@ -775,6 +776,19 @@ func (c *Client) Profile(ctx context.Context) (generated.Profile, error) {
 	}
 
 	return profile, nil
+}
+
+func validIdempotencyKey(value string) bool {
+	for index := 0; index < len(value); index++ {
+		ch := value[index]
+		switch {
+		case ch >= 'A' && ch <= 'Z', ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+		case ch == '_' || ch == '.' || ch == ':' || ch == '-':
+		default:
+			return false
+		}
+	}
+	return value != ""
 }
 
 // resourcePath validates and escapes one path segment.

@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/cli/creds"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 )
 
@@ -108,5 +110,43 @@ func TestTaskReconcileRequiresStoredCSRFSessionAndFlags(t *testing.T) {
 		"11111111-1111-1111-1111-111111111111")...)
 	if envCode != output.ExitConfig || requests != 0 {
 		t.Fatalf("env session exit=%d requests=%d stdout=%s stderr=%s", envCode, requests, envHarness.stdout.String(), envHarness.stderr.String())
+	}
+}
+
+func TestTaskReconcileRejectsMissingCSRFOrOtherServerCredential(t *testing.T) {
+	t.Parallel()
+	requests := 0
+	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ })
+	noCSRF := newHarness(t, handler)
+	if err := noCSRF.credentials.Save(creds.Credential{
+		Method: creds.MethodSession, Server: noCSRF.server.URL, Token: creds.Secret(syntheticToken),
+		CreatedAt: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("save no-csrf credential: %v", err)
+	}
+	code := noCSRF.run(noCSRF.defaultArgs("tasks", "reconcile",
+		"--outcome", "succeeded", "--evidence", "evidence-1", "--note", "checked",
+		"--step-up-method", "totp", "--idempotency-key", "reconcile-key-1",
+		"11111111-1111-1111-1111-111111111111", "--output", "json")...)
+	if code != output.ExitConfig || requests != 0 || !strings.Contains(noCSRF.stdout.String(), "CSRF") {
+		t.Fatalf("no-csrf exit=%d requests=%d stdout=%s stderr=%s", code, requests, noCSRF.stdout.String(), noCSRF.stderr.String())
+	}
+	otherServer := newHarness(t, handler)
+	if err := otherServer.credentials.Save(creds.Credential{
+		Method: creds.MethodSession, Server: "https://other.example.invalid", Token: creds.Secret(syntheticToken),
+		CSRFToken: creds.Secret(syntheticCSRF), CreatedAt: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("save other-server credential: %v", err)
+	}
+	code = otherServer.run(otherServer.defaultArgs("tasks", "reconcile",
+		"--outcome", "succeeded", "--evidence", "evidence-1", "--note", "checked",
+		"--step-up-method", "totp", "--idempotency-key", "reconcile-key-1",
+		"11111111-1111-1111-1111-111111111111")...)
+	if code != output.ExitConfig || requests != 0 {
+		t.Fatalf("other-server exit=%d requests=%d stderr=%s", code, requests, otherServer.stderr.String())
+	}
+	helpHarness := newHarness(t, handler)
+	if code := helpHarness.run("tasks"); code != output.ExitUsage || !strings.Contains(helpHarness.stderr.String(), "reconciliations or reconcile") {
+		t.Fatalf("tasks no subcommand exit=%d stderr=%s", code, helpHarness.stderr.String())
 	}
 }

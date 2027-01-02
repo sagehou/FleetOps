@@ -15,7 +15,17 @@ import (
 // runTasks implements `fleetopsctl tasks <reconciliations|reconcile>`.
 func (a *App) runTasks(ctx context.Context, global, args []string) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return a.groupHelp(global, "tasks", args)
+		flags, positional, err := a.parseFlags("tasks", global, args, nil)
+		if err != nil {
+			return a.usageFailure(flags, err)
+		}
+		if done, code := a.preflight(flags); done {
+			return code
+		}
+		if len(positional) > 0 {
+			return a.unknownCommand(global, "tasks "+positional[0])
+		}
+		return a.usageFailure(flags, fmt.Errorf("tasks requires a subcommand: reconciliations or reconcile"))
 	}
 	switch args[0] {
 	case "reconciliations", "history":
@@ -81,7 +91,7 @@ func (a *App) runTaskReconcile(ctx context.Context, global, args []string) int {
 		return a.failWithFlags(flags, err)
 	}
 	if session.settings.Token != "" {
-		return a.failWithFlags(flags, &output.ConfigError{
+		return a.fail(session, &output.ConfigError{
 			Message: "mutating commands require a stored browser session with a CSRF token",
 			Key:     string(messages.MsgErrorMutationSession),
 		})
@@ -89,7 +99,7 @@ func (a *App) runTaskReconcile(ctx context.Context, global, args []string) int {
 	credential, loadErr := a.env.CredentialStore.Load()
 	if loadErr != nil || credential.Method != creds.MethodSession || credential.CSRFToken == "" ||
 		!sameServer(credential.Server, session.settings.Server) {
-		return a.failWithFlags(flags, &output.ConfigError{
+		return a.fail(session, &output.ConfigError{
 			Message: "mutating commands require a stored browser session with a CSRF token",
 			Key:     string(messages.MsgErrorMutationSession),
 		})

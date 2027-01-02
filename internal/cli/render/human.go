@@ -496,7 +496,7 @@ func (r *Renderer) ReconciliationHistory(w io.Writer, taskID string, list genera
 		if record.Supersedes != nil && *record.Supersedes != "" {
 			b.add(r.catalog.T(messages.MsgLabelSupersedes), *record.Supersedes)
 		}
-		b.add(r.catalog.T(messages.MsgLabelUpdated), formatTime(record.CreatedAt))
+		b.add(r.catalog.T(messages.MsgLabelCreated), formatTime(record.CreatedAt))
 		b.flush(w)
 	}
 }

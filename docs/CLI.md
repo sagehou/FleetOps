@@ -16,14 +16,14 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl node metrics <nodeId>` | `GET /api/v1/nodes/{nodeId}/metrics` | `NodeMetricList` (one page; `page_info` preserved) |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
 | `fleetopsctl tasks reconciliations <taskId>` | `GET /api/v1/tasks/{taskId}/reconciliations` | `ReconciliationList` |
-| `fleetopsctl tasks reconcile --outcome O --evidence ID --note TEXT --step-up-method M --idempotency-key K <taskId>` | `POST /api/v1/tasks/{taskId}/reconciliations` | `Task` + `Idempotency-Replayed` semantics |
+| `fleetopsctl tasks reconcile --outcome O --evidence ID --note TEXT --step-up-method M --idempotency-key K <taskId>` | `POST /api/v1/tasks/{taskId}/reconciliations` | `Task` |
 | `fleetopsctl login` | `GET /api/v1/auth/session` (session verification) | `AuthSession` |
 | `fleetopsctl logout` | — local credential removal | — |
 | `fleetopsctl status` | — reported local state | — |
 | `fleetopsctl mcp config ...` | — local MCP client configuration (#39), see [MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md) | — |
 | `fleetopsctl --data-dir <dir> skills ...` | — local Skill management (#38), calls the same `SkillService` as the Web routes | — |
 
-`node collection-policy <nodeId>` and `nodes get <nodeId>` are accepted as synonyms.
+`node collection-policy <nodeId>`, `nodes get <nodeId>` and `tasks history <taskId>` are accepted as synonyms.
 
 Every command accepts the global flags `--server`, `--output`, `--language`, `--timeout`, `--help`
 and `--version`, before or after the command name.
@@ -234,7 +234,7 @@ fleetopsctl logout
 Mutating commands such as `tasks reconcile` require the stored browser session created by
 `fleetopsctl login`, including its CSRF token; `FLEETOPS_SESSION` is read-only and is refused
 locally before any request is sent. The manual reconciliation command sends the caller's
-`--idempotency-key` unchanged (8–128 characters) and never invents or retries a key.
+`--idempotency-key` unchanged (8–128 characters from `[A-Za-z0-9_.:-]`) and never invents or retries a key.
 
 A command run without any credential sends no cookie and reports the server's `401` as
 `unauthenticated` (exit `4`). That is deliberate: `health` and `ready` are public operations, and
