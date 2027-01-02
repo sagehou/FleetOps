@@ -3,6 +3,7 @@ package tasks_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -172,9 +173,8 @@ func collectEvidence(t *testing.T, h *harness, service *evidence.Service, task d
 	snapshot, err := service.Collect(context.Background(), steppedUpOperator(h.clock.Now()), app.EvidenceCollectRequest{
 		TaskID: task.ID,
 		Scope:  task.Targets,
-		// A reconciliation may only cite evidence frozen no later than the task's last recorded
-		// state. The collector accepts a past cutoff, so the helper pins it there instead of
-		// pretending a later package documents the same run.
+		// First decisions cite evidence frozen at the task's unresolved state; correction
+		// windows are collected explicitly by the tests that need a later cutoff.
 		CutoffAt: reconciliationCutoff(task),
 	})
 	if err != nil {
@@ -735,7 +735,8 @@ func TestUnknownReconciliationRefusesARunningTaskSnapshot(t *testing.T) {
 
 // TestUnknownReconciliationCorrectionIsAppended proves a correction is appended without
 // rewriting the task or the original ledger row, and may cite a newer frozen evidence window
-// collected after the prior snapshot's cutoff. Re-citing an older window is refused.
+// collected after the prior snapshot's cutoff or re-cite the previous decision's snapshot.
+// Re-citing an older, superseded window is refused.
 func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -769,6 +770,10 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect the post-finish snapshot: %v", err)
 	}
+	storedBefore, err := h.store.Tasks().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("read frozen task before correction: %v", err)
+	}
 	corrected, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
 		app.ReconciliationResolution{
 			Outcome:  domain.TaskOutcomeFailed,
@@ -780,6 +785,14 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	}
 	if corrected.Status() != contract.TaskStatusSucceeded {
 		t.Fatalf("a correction must not rewrite the frozen task state, got %q", corrected.Status())
+	}
+	storedAfter, err := h.store.Tasks().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("read frozen task after correction: %v", err)
+	}
+	if storedAfter.Status() != storedBefore.Status() || !sameTimestampPtr(storedAfter.FinishedAt, storedBefore.FinishedAt) ||
+		!storedAfter.UpdatedAt.Equal(storedBefore.UpdatedAt) || !sameTaskResult(storedAfter.Result, storedBefore.Result) {
+		t.Fatalf("correction rewrote the frozen task: before=%+v after=%+v", storedBefore, storedAfter)
 	}
 	records, err := h.store.Tasks().ListReconciliations(ctx, task.ID)
 	if err != nil {
@@ -808,7 +821,27 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 		t.Fatalf("correction audit = %+v, want the superseded row, new snapshot and frozen state", event)
 	}
 
-	// An older window cannot replace the newer correction window.
+	// Re-citing the previous decision's snapshot is allowed and supersedes that row.
+	h.clock.Advance(time.Second)
+	reaffirmed, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: lateSnapshot.ID,
+			Note:     "reviewed the same newer window again",
+		})
+	if err != nil || reaffirmed.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("re-cite previous snapshot = %+v err=%v", reaffirmed, err)
+	}
+	records, err = h.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil || len(records) != 3 {
+		t.Fatalf("records after re-cite = %d err=%v, want 3", len(records), err)
+	}
+	if !sameReconciliation(records[0], originalRecord) || !records[2].Correction ||
+		records[2].Supersedes != records[1].ID || records[2].EvidenceSnapshotID != lateSnapshot.ID {
+		t.Fatalf("re-cite record = %+v, want supersedes %s citing %s", records[2], records[1].ID, lateSnapshot.ID)
+	}
+
+	// An older superseded window cannot replace the newer correction window.
 	h.clock.Advance(time.Second)
 	if _, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
 		app.ReconciliationResolution{
@@ -820,6 +853,31 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	}
 	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_cutoff_not_extended") {
 		t.Fatal("the older-window refusal was not audited")
+	}
+
+	// A prior confirmation whose snapshot cannot be loaded is refused before any append.
+	missingPrevious := "00000000-0000-4000-8000-000000000099"
+	instant := h.clock.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO task_reconciliations
+		(id, task_id, sequence, kind, decision, from_status, to_status, attempt,
+		 evidence_snapshot_id, reason, actor_kind, actor_id, actor_role, step_up_method,
+		 step_up_at, correction, supersedes, idempotency_key, created_at)
+		VALUES (?, ?, 4, 'manual', 'confirmed_applied', 'unknown', 'succeeded', 1,
+		 ?, 'synthetic missing snapshot', 'user', ?, 'owner', 'totp',
+		 ?, 0, '', '', ?)`,
+		missingPrevious, task.ID, "missing-snapshot", testUserID, instant, instant); err != nil {
+		t.Fatalf("seed synthetic prior record: %v", err)
+	}
+	if _, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeFailed,
+			Evidence: lateSnapshot.ID,
+			Note:     "cannot verify the prior snapshot",
+		}); !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("correction with missing prior snapshot = %v, want validation_failed", err)
+	}
+	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_previous_missing") {
+		t.Fatal("the missing-prior-snapshot refusal was not audited")
 	}
 }
 
@@ -966,4 +1024,15 @@ func sameReconciliation(left, right persistence.TaskReconciliation) bool {
 		return false
 	}
 	return true
+}
+
+func sameTimestampPtr(left, right *domain.Timestamp) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.Equal(*right)
+}
+
+func sameTaskResult(left, right *domain.TaskResult) bool {
+	return reflect.DeepEqual(left, right)
 }

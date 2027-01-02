@@ -334,11 +334,11 @@ of it, and it is a decision, never an inferred retry:
   service applies); its `plan_fingerprint` must equal the task's; and the attempt frozen in the
   task-record item must equal the attempt being resolved. An unknown outcome belongs to one
   attempt, so a package frozen before that attempt (or for a different one) is refused with
-  `evidence_snapshot_attempt_mismatch` and audited. The frozen task record must itself be in the
-  `unknown` state: a package collected while the task was still running describes a different
-  moment, not the unresolved run (`evidence_snapshot_status_mismatch`). For a terminal task the
-  snapshot's `cutoff_at` must also not reach past the finish instant, because evidence from a
-  later window cannot say what that finished run did (`evidence_snapshot_cutoff_after_task_end`).
+  `evidence_snapshot_attempt_mismatch` and audited. For a first decision the task is necessarily
+  unfinished `unknown`, and the frozen task record must itself be `unknown`: a package collected
+  while the task was still running describes a different moment, not the unresolved run
+  (`evidence_snapshot_status_mismatch`). A correction after a confirmed decision follows the
+  newer-window rule below instead.
 - **Decisions and edges.** `confirmed_applied -> reconciled_present -> succeeded`,
   `confirmed_not_applied -> reconciled_absent -> failed`,
   `partially_applied -> reconciled_partial -> partially_succeeded`,
@@ -388,10 +388,11 @@ human `tasks.read` authorization and current target-scope checks. `POST
   a first decision's snapshot must record the Unknown state; `confirmed_applied`,
   `confirmed_not_applied`, `partially_applied`, `cancelled` and `unresolved` map to the declared
   four `reconciled_*` edges plus `unresolved`;
-- a correction may re-cite the original snapshot or cite a newer frozen snapshot whose cutoff is
-  strictly after the previous snapshot's cutoff and whose frozen state is Unknown or the frozen
-  terminal state being corrected; older windows and unrelated milestones are refused. The old
-  snapshot and prior decision are preserved as append-only history and the task row stays frozen;
+- a correction may re-cite the previous (superseded) decision's snapshot or cite a newer frozen
+  snapshot whose cutoff is strictly after the previous snapshot's cutoff and whose frozen state
+  is Unknown or the frozen terminal state being corrected; older windows and unrelated states
+  are refused. The old snapshot and prior decision are preserved as append-only history and the
+  task row stays frozen;
 - requires `Idempotency-Key` (8–128 characters). Migration 0044 adds the per-task unique
   `idempotency_key` column; replaying the same key and content returns the stored task with
   `Idempotency-Replayed: true` without appending another ledger row, while different content
