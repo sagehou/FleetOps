@@ -212,6 +212,54 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	checkReplay(contract.TaskStatusUnknown)
 	c.Step("automatic checks re-read frozen evidence, preserved Unknown and respected the durable budget after another restart")
 
+	// The independent remote observation pass queued one bounded read-only request for the
+	// active same-node Agent even after local checks were exhausted. A simulated Agent claims and
+	// reports it; the task stays Unknown until a human decision cites a new frozen snapshot.
+	observations, err := store.Tasks().ListUnknownObservations(ctx, taskID)
+	c.NoError(err, "read queued observations")
+	c.Require(len(observations) == 1 && observations[0].Status == domain.ObservationStatusPending,
+		"expected one pending observation request, got %+v", observations)
+	observationRequest := observations[0]
+	claimed, err := engine.ClaimUnknownObservations(ctx, agent, agentID)
+	c.NoError(err, "claim the read-only observation")
+	c.Require(len(claimed) == 1 && claimed[0].ID == observationRequest.ID &&
+		claimed[0].Status == domain.ObservationStatusDispatched, "observation claim = %+v", claimed)
+	ack, err := engine.ReportUnknownObservation(ctx, agent, observationRequest.ID, app.ObservationResult{
+		RequestID: observationRequest.ID, TaskID: taskID, Attempt: 1,
+		PlanFingerprint: plan.Fingerprint, NodeID: nodeID, AgentID: agentID,
+		Status: domain.ObservationResultObserved, ObservedAt: clock.now,
+		Findings: []domain.ObservationFinding{{
+			TargetResourceID: unitID, Kind: "systemd_unit", Found: true,
+			State:      map[string]string{"active_state": "active", "unit_file_state": "enabled"},
+			ObservedAt: clock.now,
+		}},
+	})
+	c.NoError(err, "report the simulated read-only observation")
+	c.Require(ack.Accepted && !ack.Duplicate, "observation result was not stored")
+	stillUnknown, err := engine.GetTask(ctx, owner, taskID)
+	c.NoError(err, "read task after observation")
+	c.Require(stillUnknown.Status() == contract.TaskStatusUnknown, "observation changed the task state")
+	collector, err = evidence.New(evidence.Config{Store: store, Audit: recorder, Clock: clock})
+	c.NoError(err, "rewire the evidence collector after restart")
+	observationSnapshot, err := collector.Collect(ctx, owner, app.EvidenceCollectRequest{
+		TaskID: taskID, Scope: []domain.ResourceScope{target}, CutoffAt: clock.now,
+	})
+	c.NoError(err, "freeze evidence including the observation")
+	foundObservation := false
+	for _, item := range observationSnapshot.Items {
+		if item.Observation != nil {
+			c.Require(item.Observation.ObservationID == observationRequest.ID &&
+				item.Observation.NodeID == nodeID && item.Observation.Attempt == 1 &&
+				len(item.Observation.Findings) == 1 && item.Observation.Findings[0].State["active_state"] == "active",
+				"observation evidence item lost its binding")
+			foundObservation = true
+		}
+	}
+	c.Require(foundObservation, "new evidence snapshot does not include the completed observation")
+	initialSnapshotID := snapshot.ID
+	snapshot = observationSnapshot
+	c.Step("simulated Agent claimed and reported one bounded read-only observation; a new frozen snapshot preserved it and the task stayed Unknown")
+
 	manual := func(outcome domain.TaskOutcome, reason, key string) domain.Task {
 		clock.now = clock.now.Add(time.Second)
 		owner.StepUpAt = clock.now
@@ -271,12 +319,16 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 		if i == len(records)-1 {
 			decision, outcome = domain.ReconciliationConfirmedApplied, contract.AuditOutcomeSuccess
 		}
+		wantEvidence := snapshot.ID
+		if i < domain.MaxAutomaticUnknownChecks {
+			wantEvidence = initialSnapshotID
+		}
 		c.Require(record.Kind == kind && record.Decision == decision && record.Attempt == 1 &&
-			record.EvidenceSnapshotID == snapshot.ID, "wrong decision or evidence binding at index %d", i)
+			record.EvidenceSnapshotID == wantEvidence, "wrong decision or evidence binding at index %d", i)
 		matches := 0
 		for _, event := range page.Items {
 			if event.Action == action && event.Outcome == outcome && event.Detail["reconciliation_id"] == record.ID &&
-				event.Detail["evidence_snapshot_id"] == snapshot.ID {
+				event.Detail["evidence_snapshot_id"] == wantEvidence {
 				matches++
 			}
 		}
