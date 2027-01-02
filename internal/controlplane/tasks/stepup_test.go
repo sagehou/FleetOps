@@ -733,9 +733,9 @@ func TestUnknownReconciliationRefusesARunningTaskSnapshot(t *testing.T) {
 	}
 }
 
-// TestUnknownReconciliationCorrectionIsAppended proves a decision taken after the task finished
-// is appended as a correction: the original ledger row is untouched, the task row stays frozen,
-// and a snapshot from after the run's end is refused.
+// TestUnknownReconciliationCorrectionIsAppended proves a correction is appended without
+// rewriting the task or the original ledger row, and may cite a newer frozen evidence window
+// collected after the prior snapshot's cutoff. Re-citing an older window is refused.
 func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -759,9 +759,8 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	}
 	originalRecord := mustOnlyManualRecord(t, h, task.ID)
 
-	// A package collected after the task finished is a later window: it cannot correct the run.
-	// The collector accepts the default (current) cutoff here on purpose - that is exactly the
-	// post-finish package the correction must refuse.
+	// A newer frozen window collected after the task finished may support a correction while
+	// preserving the old snapshot, original record and frozen task state.
 	h.clock.Advance(time.Minute)
 	lateSnapshot, err := service.Collect(ctx, steppedUpOperator(h.clock.Now()), app.EvidenceCollectRequest{
 		TaskID: task.ID,
@@ -770,27 +769,14 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect the post-finish snapshot: %v", err)
 	}
-	_, err = h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
-		app.ReconciliationResolution{
-			Outcome:  domain.TaskOutcomeFailed,
-			Evidence: lateSnapshot.ID,
-			Note:     "late evidence must not rewrite the run",
-		})
-	if !isAuthCode(err, app.AuthCodeValidationFailed) {
-		t.Fatalf("correction with a post-finish snapshot = %v, want validation_failed", err)
-	}
-	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_cutoff_after_task_end") {
-		t.Fatal("the cutoff refusal was not audited")
-	}
-
 	corrected, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
 		app.ReconciliationResolution{
 			Outcome:  domain.TaskOutcomeFailed,
-			Evidence: originalSnapshot.ID,
-			Note:     "a later review of the same package showed the unit never restarted",
+			Evidence: lateSnapshot.ID,
+			Note:     "new field observation showed the unit never restarted",
 		})
 	if err != nil {
-		t.Fatalf("append correction: %v", err)
+		t.Fatalf("append correction with newer window: %v", err)
 	}
 	if corrected.Status() != contract.TaskStatusSucceeded {
 		t.Fatalf("a correction must not rewrite the frozen task state, got %q", corrected.Status())
@@ -810,14 +796,30 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 		correction.Decision != domain.ReconciliationConfirmedNotApplied ||
 		correction.FromStatus != contract.TaskStatusSucceeded ||
 		correction.ToStatus != contract.TaskStatusSucceeded ||
-		correction.Attempt != originalRecord.Attempt {
-		t.Fatalf("correction = %+v, want an appended correction of %s", correction, originalRecord.ID)
+		correction.Attempt != originalRecord.Attempt ||
+		correction.EvidenceSnapshotID != lateSnapshot.ID {
+		t.Fatalf("correction = %+v, want an appended correction citing %s", correction, lateSnapshot.ID)
 	}
 	event := lastAuditEventWithAction(h.auditEvents(t, task.ID), domain.AuditActionTaskReconciled)
 	if event == nil || event.Detail["correction"] != true ||
 		event.Detail["supersedes"] != originalRecord.ID ||
-		event.Detail["applied_to_task"] != false {
-		t.Fatalf("correction audit = %+v, want the superseded row and the frozen state", event)
+		event.Detail["applied_to_task"] != false ||
+		event.Detail["evidence_snapshot_id"] != lateSnapshot.ID {
+		t.Fatalf("correction audit = %+v, want the superseded row, new snapshot and frozen state", event)
+	}
+
+	// An older window cannot replace the newer correction window.
+	h.clock.Advance(time.Second)
+	if _, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: originalSnapshot.ID,
+			Note:     "reverting to the older snapshot is not a newer observation",
+		}); !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("correction citing an older window = %v, want validation_failed", err)
+	}
+	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_cutoff_not_extended") {
+		t.Fatal("the older-window refusal was not audited")
 	}
 }
 

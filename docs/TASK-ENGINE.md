@@ -384,9 +384,14 @@ human `tasks.read` authorization and current target-scope checks. `POST
   (Admin for Low/Medium/High, Owner for Critical);
 - requires fresh MFA evidence matching the request's `step_up_method` and the session's verified
   method (TOTP or recovery code); no header or factor refresh is accepted as a substitute;
-- requires a frozen evidence snapshot of the same task, fingerprint, target scope, attempt and
-  Unknown state; `confirmed_applied`, `confirmed_not_applied`, `partially_applied`, `cancelled`
-  and `unresolved` map to the declared four `reconciled_*` edges plus `unresolved`;
+- requires a frozen evidence snapshot of the same task, fingerprint, target scope and attempt;
+  a first decision's snapshot must record the Unknown state; `confirmed_applied`,
+  `confirmed_not_applied`, `partially_applied`, `cancelled` and `unresolved` map to the declared
+  four `reconciled_*` edges plus `unresolved`;
+- a correction may re-cite the original snapshot or cite a newer frozen snapshot whose cutoff is
+  strictly after the previous snapshot's cutoff and whose frozen state is Unknown or the frozen
+  terminal state being corrected; older windows and unrelated milestones are refused. The old
+  snapshot and prior decision are preserved as append-only history and the task row stays frozen;
 - requires `Idempotency-Key` (8–128 characters). Migration 0044 adds the per-task unique
   `idempotency_key` column; replaying the same key and content returns the stored task with
   `Idempotency-Replayed: true` without appending another ledger row, while different content
@@ -396,8 +401,8 @@ human `tasks.read` authorization and current target-scope checks. `POST
 - Agent, MCP and service credentials are refused; no CLI or MCP surface is expanded until their
   identity contracts confirm it.
 
-Remote read-only field observation (W04b) and evidence-window correction semantics remain open
-under #162.
+Remote read-only field observation (W04b), budget/backoff for new evidence windows and UI/CLI/MCP
+presentation remain open under #162.
 
 ## Execution precheck
 
