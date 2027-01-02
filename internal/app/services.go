@@ -719,6 +719,13 @@ type TaskService interface {
 	// ReportTaskResult records an idempotent result. A late or duplicate report never
 	// overwrites a terminal state, and an uncertain outcome is stored as unknown.
 	ReportTaskResult(ctx context.Context, actor Actor, report TaskResultReport) (domain.Task, error)
+	// ReconcileUnknownIdempotent resolves an unknown outcome with a required idempotency key.
+	// Repeating the same key with the same content replays the stored decision; different
+	// content returns idempotency_conflict.
+	ReconcileUnknownIdempotent(ctx context.Context, actor Actor, taskID domain.TaskID, resolution ReconciliationResolution) (IdempotentResult[domain.Task], error)
+	// ListReconciliations returns the append-only automatic and manual reconciliation ledger
+	// for one task after human read authorization and target-scope checks.
+	ListReconciliations(ctx context.Context, actor Actor, taskID domain.TaskID) ([]domain.ReconciliationRecord, error)
 }
 
 // OperationService owns the fixed, allowlisted lifecycle operations of Issue #21.
@@ -948,9 +955,10 @@ type PlanStepInput struct {
 // could not confirm and keeps the task `unknown`. `Evidence` is a frozen #44 snapshot of the task
 // and `Note` is the operator's reason; both are required.
 type ReconciliationResolution struct {
-	Outcome  domain.TaskOutcome
-	Evidence string
-	Note     string
+	Outcome        domain.TaskOutcome
+	Evidence       string
+	Note           string
+	IdempotencyKey string
 }
 
 // AuditService is the append-only audit interface. Every other service calls it; no module

@@ -36,61 +36,87 @@ import (
 // second state transition. The correction is audited and leaves the frozen task state alone.
 func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID domain.TaskID,
 	resolution app.ReconciliationResolution) (domain.Task, error) {
+	task, _, err := s.reconcileUnknown(ctx, actor, taskID, resolution)
+	return task, err
+}
+
+// ReconcileUnknownIdempotent resolves an unknown outcome with a required Idempotency-Key.
+func (s *Service) ReconcileUnknownIdempotent(ctx context.Context, actor app.Actor, taskID domain.TaskID,
+	resolution app.ReconciliationResolution) (app.IdempotentResult[domain.Task], error) {
+	key := strings.TrimSpace(resolution.IdempotencyKey)
+	if len(key) < 8 || len(key) > 128 {
+		return app.IdempotentResult[domain.Task]{},
+			validationError("Idempotency-Key", "the idempotency key must be between 8 and 128 characters")
+	}
+	resolution.IdempotencyKey = key
+	task, replayed, err := s.reconcileUnknown(ctx, actor, taskID, resolution)
+	if err != nil {
+		return app.IdempotentResult[domain.Task]{}, err
+	}
+	return app.IdempotentResult[domain.Task]{Value: task, Replayed: replayed}, nil
+}
+
+func (s *Service) reconcileUnknown(ctx context.Context, actor app.Actor, taskID domain.TaskID,
+	resolution app.ReconciliationResolution) (domain.Task, bool, error) {
+	replayed := false
 	if err := requireOperate(actor); err != nil {
-		return domain.Task{}, err
+		return domain.Task{}, false, err
 	}
 	if !actor.Principal.IsHuman() {
-		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied,
+		return domain.Task{}, false, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only a human principal may reconcile an unknown outcome")
 	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
-		return domain.Task{}, validationError("task_id", "a task id is required")
+		return domain.Task{}, false, validationError("task_id", "a task id is required")
 	}
 	now := s.Now()
 	if err := requireFreshStepUp(actor, now); err != nil {
-		return domain.Task{}, err
+		return domain.Task{}, false, err
 	}
 	decision, err := domain.DecisionForOutcome(resolution.Outcome)
 	if err != nil {
-		return domain.Task{}, validationError("outcome",
+		return domain.Task{}, false, validationError("outcome",
 			"the resolution must be one of succeeded, failed, partially_succeeded, cancelled or unknown (unresolved)")
 	}
 	targetStatus, err := decision.TargetStatus()
 	if err != nil {
-		return domain.Task{}, validationError("outcome", err.Error())
+		return domain.Task{}, false, validationError("outcome", err.Error())
 	}
 	trigger, err := decision.Trigger()
 	if err != nil {
-		return domain.Task{}, validationError("outcome", err.Error())
+		return domain.Task{}, false, validationError("outcome", err.Error())
+	}
+	if resolution.IdempotencyKey != "" && (len(resolution.IdempotencyKey) < 8 || len(resolution.IdempotencyKey) > 128) {
+		return domain.Task{}, false, validationError("Idempotency-Key", "the idempotency key must be between 8 and 128 characters")
 	}
 	evidenceID := strings.TrimSpace(resolution.Evidence)
 	if evidenceID == "" || len(evidenceID) > domain.MaxReconciliationEvidence {
-		return domain.Task{}, validationError("evidence",
+		return domain.Task{}, false, validationError("evidence",
 			"a frozen evidence snapshot id of at most 128 characters is required")
 	}
 	reason := strings.TrimSpace(resolution.Note)
 	if reason == "" || len(reason) > domain.MaxReconciliationReason {
-		return domain.Task{}, validationError("note",
+		return domain.Task{}, false, validationError("note",
 			"a reconciliation reason of 1-512 characters is required")
 	}
 
 	task, err := s.store.Tasks().GetTask(ctx, taskID)
 	if err != nil {
-		return domain.Task{}, mapStoreError(err)
+		return domain.Task{}, false, mapStoreError(err)
 	}
 	if err := s.authorizeTask(ctx, actor, task); err != nil {
-		return domain.Task{}, err
+		return domain.Task{}, false, err
 	}
 	if !domain.IsKnownReconciliationRole(actor.Role, task.Risk) {
 		s.recordReconciliationRefusal(ctx, actor, task, "role_not_permitted")
-		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied,
+		return domain.Task{}, false, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only an Admin may reconcile Low/Medium/High outcomes and only an Owner may reconcile a Critical one")
 	}
 
 	records, err := s.store.Tasks().ListReconciliations(ctx, task.ID)
 	if err != nil {
-		return domain.Task{}, mapStoreError(err)
+		return domain.Task{}, false, mapStoreError(err)
 	}
 	attempt := 0
 	latest, attemptErr := s.store.Tasks().LatestAttempt(ctx, task.ID)
@@ -98,16 +124,25 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	case attemptErr == nil:
 		attempt = latest.Attempt
 	case !errors.Is(attemptErr, persistence.ErrNotFound):
-		return domain.Task{}, mapStoreError(attemptErr)
+		return domain.Task{}, false, mapStoreError(attemptErr)
+	}
+	if resolution.IdempotencyKey != "" {
+		if existing := reconciliationByIdempotencyKey(records, resolution.IdempotencyKey); existing != nil {
+			if !sameReconciliationRequest(*existing, decision, evidenceID, reason, actor) {
+				return domain.Task{}, false, app.NewAuthError(app.AuthCodeIdempotencyConflict,
+					"the idempotency key was already used for a different reconciliation request")
+			}
+			return task, true, nil
+		}
 	}
 	correction, previous, expectedAttempt, modeErr := reconciliationMode(task, records, attempt)
 	if modeErr != nil {
 		s.recordReconciliationRefusal(ctx, actor, task, "task_not_reconcilable")
-		return domain.Task{}, modeErr
+		return domain.Task{}, false, modeErr
 	}
 	if correction && decision == domain.ReconciliationUnresolved {
 		s.recordReconciliationRefusal(ctx, actor, task, "correction_requires_confirmed_decision")
-		return domain.Task{}, validationError("outcome",
+		return domain.Task{}, false, validationError("outcome",
 			"a correction must state a confirmed outcome; an unresolved result adds nothing to a decided task")
 	}
 
@@ -118,14 +153,14 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	switch {
 	case errors.Is(err, persistence.ErrNotFound):
 		s.recordReconciliationRefusal(ctx, actor, task, "evidence_snapshot_missing")
-		return domain.Task{}, validationError("evidence",
+		return domain.Task{}, false, validationError("evidence",
 			"the cited evidence snapshot does not exist; collect a frozen snapshot before reconciling")
 	case err != nil:
-		return domain.Task{}, mapStoreError(err)
+		return domain.Task{}, false, mapStoreError(err)
 	}
 	if refusal := snapshotAdmissibility(snapshot, task, expectedAttempt); refusal != "" {
 		s.recordReconciliationRefusal(ctx, actor, task, refusal)
-		return domain.Task{}, validationError("evidence", refusalDescription(refusal))
+		return domain.Task{}, false, validationError("evidence", refusalDescription(refusal))
 	}
 
 	var stored domain.Task
@@ -135,6 +170,21 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			return err
 		}
 		previousStatus := current.Status()
+		if resolution.IdempotencyKey != "" {
+			currentRecords, err := repos.Tasks().ListReconciliations(ctx, current.ID)
+			if err != nil {
+				return err
+			}
+			if existing := reconciliationByIdempotencyKey(currentRecords, resolution.IdempotencyKey); existing != nil {
+				if !sameReconciliationRequest(*existing, decision, evidenceID, reason, actor) {
+					return app.NewAuthError(app.AuthCodeIdempotencyConflict,
+						"the idempotency key was already used for a different reconciliation request")
+				}
+				stored = current
+				replayed = true
+				return nil
+			}
+		}
 		if correction {
 			if !current.IsTerminal() || current.Status() != task.Status() {
 				return persistence.ErrConflict
@@ -199,6 +249,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			StepUpAt:           &stepUpAt,
 			Correction:         correction,
 			Supersedes:         supersedes,
+			IdempotencyKey:     resolution.IdempotencyKey,
 			CreatedAt:          now,
 		}
 		if err := repos.Tasks().CreateReconciliation(ctx, record); err != nil {
@@ -260,12 +311,65 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	})
 	switch {
 	case errors.Is(err, persistence.ErrConflict):
-		return domain.Task{}, app.NewAuthError(app.AuthCodeStateTransitionRejected,
+		return domain.Task{}, false, app.NewAuthError(app.AuthCodeStateTransitionRejected,
 			"the task left the state the decision observed while it was being recorded")
 	case err != nil:
-		return domain.Task{}, mapStoreError(err)
+		return domain.Task{}, false, mapStoreError(err)
 	}
-	return stored, nil
+	return stored, replayed, nil
+}
+
+// ListReconciliations returns the append-only reconciliation history after human read authorization.
+func (s *Service) ListReconciliations(ctx context.Context, actor app.Actor, taskID domain.TaskID) ([]domain.ReconciliationRecord, error) {
+	if err := requireRead(actor); err != nil {
+		return nil, err
+	}
+	if !actor.Principal.IsHuman() {
+		return nil, app.NewAuthError(app.AuthCodePermissionDenied, "only a human principal may read reconciliation history")
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, validationError("task_id", "a task id is required")
+	}
+	task, err := s.store.Tasks().GetTask(ctx, taskID)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	if err := s.authorizeTask(ctx, actor, task); err != nil {
+		return nil, err
+	}
+	records, err := s.store.Tasks().ListReconciliations(ctx, taskID)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	out := make([]domain.ReconciliationRecord, 0, len(records))
+	for _, record := range records {
+		out = append(out, domain.ReconciliationRecord{
+			ID: record.ID, TaskID: record.TaskID, Sequence: record.Sequence, Kind: record.Kind,
+			Decision: record.Decision, FromStatus: record.FromStatus, ToStatus: record.ToStatus,
+			Attempt: record.Attempt, EvidenceSnapshotID: record.EvidenceSnapshotID, Reason: record.Reason,
+			ActorKind: record.ActorKind, ActorID: record.ActorID, ActorRole: record.ActorRole,
+			StepUpMethod: record.StepUpMethod, StepUpAt: record.StepUpAt, Correction: record.Correction,
+			Supersedes: record.Supersedes, IdempotencyKey: record.IdempotencyKey, CreatedAt: record.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func reconciliationByIdempotencyKey(records []persistence.TaskReconciliation, key string) *persistence.TaskReconciliation {
+	for index := range records {
+		record := &records[index]
+		if record.Kind == "manual" && record.IdempotencyKey == key {
+			return record
+		}
+	}
+	return nil
+}
+
+func sameReconciliationRequest(record persistence.TaskReconciliation, decision domain.ReconciliationDecision,
+	evidenceID, reason string, actor app.Actor) bool {
+	return record.Decision == decision && record.EvidenceSnapshotID == evidenceID &&
+		record.Reason == reason && record.ActorKind == actor.Principal.Kind && record.ActorID == actor.Principal.ID
 }
 
 // reconciliationMode decides whether a call resolves an unknown task or appends a correction to an
