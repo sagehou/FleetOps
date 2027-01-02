@@ -158,7 +158,19 @@ func (s *Service) reconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	case err != nil:
 		return domain.Task{}, false, mapStoreError(err)
 	}
-	if refusal := snapshotAdmissibility(snapshot, task, expectedAttempt); refusal != "" {
+	var previousSnapshot *domain.EvidenceSnapshot
+	if correction {
+		prior, priorErr := s.store.Evidence().GetSnapshot(ctx, previous.EvidenceSnapshotID)
+		switch {
+		case errors.Is(priorErr, persistence.ErrNotFound):
+			s.recordReconciliationRefusal(ctx, actor, task, "evidence_snapshot_previous_missing")
+			return domain.Task{}, false, validationError("evidence", refusalDescription("evidence_snapshot_previous_missing"))
+		case priorErr != nil:
+			return domain.Task{}, false, fmt.Errorf("read prior evidence snapshot: %w", priorErr)
+		}
+		previousSnapshot = &prior
+	}
+	if refusal := snapshotAdmissibility(snapshot, task, expectedAttempt, correction, &previous, previousSnapshot); refusal != "" {
 		s.recordReconciliationRefusal(ctx, actor, task, refusal)
 		return domain.Task{}, false, validationError("evidence", refusalDescription(refusal))
 	}
@@ -427,7 +439,8 @@ func lastManualReconciliation(ctx context.Context, repos persistence.Repositorie
 // snapshotAdmissibility returns the stable refusal code for a snapshot that cannot support this
 // decision, or "" when it is admissible.
 func snapshotAdmissibility(snapshot domain.EvidenceSnapshot, task domain.Task,
-	expectedAttempt int) string {
+	expectedAttempt int, correction bool, previous *persistence.TaskReconciliation,
+	previousSnapshot *domain.EvidenceSnapshot) string {
 	if snapshot.TaskID != task.ID {
 		return "evidence_snapshot_task_mismatch"
 	}
@@ -441,17 +454,36 @@ func snapshotAdmissibility(snapshot domain.EvidenceSnapshot, task domain.Task,
 	if !ok || frozenAttempt != expectedAttempt {
 		return "evidence_snapshot_attempt_mismatch"
 	}
-	// For a terminal task, a cutoff past the finish instant belongs to a later window. It can
-	// never be evidence of what that finished run did, so a correction may not cite it.
-	if task.FinishedAt != nil && snapshot.CutoffAt.After(*task.FinishedAt) {
-		return "evidence_snapshot_cutoff_after_task_end"
+	frozenStatus, hasStatus := snapshotTaskStatus(snapshot)
+	if !hasStatus {
+		return "evidence_snapshot_status_mismatch"
 	}
-	// A frozen snapshot describes the state at its cutoff. Only an `unknown` task record can
-	// document the run being reconciled: a package collected while the task was still running (or
-	// after it finished) describes a different moment, so it cannot be cited as the basis of a
-	// confirmed outcome.
-	frozenStatus, ok := snapshotTaskStatus(snapshot)
-	if !ok || frozenStatus != contract.TaskStatusUnknown {
+	if correction {
+		if previous == nil || previousSnapshot == nil {
+			return "evidence_snapshot_previous_missing"
+		}
+		// Re-citing the previous decision's snapshot reaffirms the same evidence window; it
+		// stays valid.
+		if snapshot.ID == previous.EvidenceSnapshotID {
+			return ""
+		}
+		// A correction may cite a newer frozen window after the previous snapshot's cutoff,
+		// preserving the old snapshot and prior decision as append-only history. The new
+		// window must document the same task attempt and either the still-unknown state or
+		// the frozen terminal state being corrected; it never rewrites the task row.
+		if !snapshot.CutoffAt.After(previousSnapshot.CutoffAt) {
+			return "evidence_snapshot_cutoff_not_extended"
+		}
+		if frozenStatus != contract.TaskStatusUnknown && frozenStatus != task.Status() {
+			return "evidence_snapshot_status_mismatch"
+		}
+		return ""
+	}
+	// A first decision only exists while the task is `unknown` and unfinished. A frozen snapshot
+	// describes the state at its cutoff: only an `unknown` task record can document the run being
+	// reconciled. Later evidence windows are handled exclusively by the correction branch above
+	// and never rewrite the frozen task state.
+	if frozenStatus != contract.TaskStatusUnknown {
 		return "evidence_snapshot_status_mismatch"
 	}
 	return ""
@@ -468,9 +500,11 @@ func refusalDescription(code string) string {
 	case "evidence_snapshot_attempt_mismatch":
 		return "the cited evidence snapshot documents a different task attempt"
 	case "evidence_snapshot_status_mismatch":
-		return "the cited evidence snapshot froze a task state other than unknown; it is not evidence of the unresolved run"
-	case "evidence_snapshot_cutoff_after_task_end":
-		return "the cited evidence snapshot was collected after the task finished; it is not evidence of that run"
+		return "the cited evidence snapshot froze a task state that is neither unknown nor the terminal state being corrected"
+	case "evidence_snapshot_previous_missing":
+		return "the prior confirmation is missing its evidence snapshot; the correction cannot be verified"
+	case "evidence_snapshot_cutoff_not_extended":
+		return "a correction must cite the previous decision's snapshot or a newer frozen evidence window after the previous cutoff"
 	default:
 		return "the cited evidence snapshot is not admissible for this decision"
 	}
@@ -617,7 +651,7 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 				evidenceTaskStatus = string(item.Task.Status)
 				evidenceAttempt = item.Task.Attempt
 			}
-			if refusal := snapshotAdmissibility(snapshot, current, attempt); refusal != "" {
+			if refusal := snapshotAdmissibility(snapshot, current, attempt, false, nil, nil); refusal != "" {
 				evidenceState = "inadmissible"
 				evidenceReason = refusal
 			} else {
