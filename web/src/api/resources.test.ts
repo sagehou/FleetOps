@@ -12,8 +12,10 @@ import {
   listEvents,
   listNodeGroups,
   listNodes,
+  listTaskReconciliations,
   listTasks,
   readEffectivePolicy,
+  reconcileTask,
   revokeAgent,
   reviseCollectionPolicy,
 } from './resources'
@@ -171,5 +173,52 @@ describe('events, tasks and agents', () => {
       body: { reason_code: 'operator_revoked' },
       options: { idempotencyKey: 'revoke-key' },
     })
+  })
+
+  it('reads task reconciliation history and submits a manual decision', async () => {
+    const client = createMockApiClient({
+      GET: {
+        '/tasks/task-1/reconciliations': () => ({
+          items: [
+            {
+              id: 'recon-1',
+              task_id: 'task-1',
+              sequence: 1,
+              kind: 'automatic',
+              decision: 'unresolved',
+              from_status: 'unknown',
+              to_status: 'unknown',
+              attempt: 1,
+              evidence_snapshot_id: 'snapshot-1',
+              reason: 'automatic_evidence_inconclusive',
+              actor_kind: 'service',
+              actor_id: 'task_engine',
+              correction: false,
+              created_at: new Date().toISOString(),
+            },
+          ],
+        }),
+      },
+      POST: {
+        '/tasks/task-1/reconciliations': () => ({ id: 'task-1' }),
+      },
+    })
+    await expect(listTaskReconciliations(client, 'task-1')).resolves.toMatchObject({
+      items: [{ decision: 'unresolved' }],
+    })
+    await reconcileTask(
+      client,
+      'task-1',
+      {
+        outcome: 'succeeded',
+        evidence_snapshot_id: 'snapshot-1',
+        note: 'checked',
+        step_up_method: 'totp',
+      },
+      'reconcile-key-1',
+    )
+    const post = client.calls.find((call) => call.method === 'POST')
+    expect(post?.path).toBe('/tasks/task-1/reconciliations')
+    expect(post?.options?.idempotencyKey).toBe('reconcile-key-1')
   })
 })

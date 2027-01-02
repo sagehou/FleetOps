@@ -25,6 +25,9 @@ import type {
   NodeGroupList,
   NodeList,
   NodeStatus,
+  ReconciliationList,
+  ReconciliationRequest,
+  Task,
   TaskList,
   TaskStatus,
 } from './schema.gen.js'
@@ -235,6 +238,30 @@ export function revokeAgent(
   idempotencyKey: string,
 ): Promise<unknown> {
   return client.post<unknown>(`/agents/${encodeURIComponent(agentId)}/revoke`, input, {
+    idempotencyKey,
+  })
+}
+
+/** Reads the append-only reconciliation history for one task. */
+export function listTaskReconciliations(
+  client: ApiClient,
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<ReconciliationList> {
+  return client.get<ReconciliationList>(
+    `/tasks/${encodeURIComponent(taskId)}/reconciliations`,
+    requestOptions(signal),
+  )
+}
+
+/** Submits one manual evidence-backed decision for an Unknown task. */
+export function reconcileTask(
+  client: ApiClient,
+  taskId: string,
+  request: ReconciliationRequest,
+  idempotencyKey: string,
+): Promise<Task> {
+  return client.post<Task>(`/tasks/${encodeURIComponent(taskId)}/reconciliations`, request, {
     idempotencyKey,
   })
 }

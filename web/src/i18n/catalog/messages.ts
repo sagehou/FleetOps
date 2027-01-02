@@ -472,6 +472,38 @@ export interface Messages {
       readonly unknownTitle: string
       readonly unknownBody: string
     }
+    readonly reconciliations: {
+      readonly title: string
+      readonly refreshHistory: string
+      readonly empty: string
+      readonly sequence: string
+      readonly decision: string
+      readonly status: string
+      readonly evidence: string
+      readonly reason: string
+      readonly actor: string
+      readonly correction: string
+      readonly createdAt: string
+      readonly manualTitle: string
+      readonly manualHint: string
+      readonly outcome: string
+      readonly note: string
+      readonly stepUpMethod: string
+      readonly submit: string
+      readonly submitting: string
+      readonly submitted: string
+      readonly outcomes: {
+        readonly succeeded: string
+        readonly failed: string
+        readonly partiallySucceeded: string
+        readonly cancelled: string
+        readonly unknown: string
+      }
+      readonly methods: {
+        readonly totp: string
+        readonly recoveryCode: string
+      }
+    }
     readonly risk: {
       readonly low: string
       readonly medium: string
