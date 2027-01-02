@@ -42,6 +42,8 @@ var commandTable = []commandEntry{
 	{Usage: "node get <nodeId>", Description: "read one node"},
 	{Usage: "node metrics <nodeId>", Description: "read one page of stored metric rollups for one node"},
 	{Usage: "collection-policy get <nodeId>", Description: "read the effective collection policy of one node"},
+	{Usage: "tasks reconciliations <taskId>", Description: "read the append-only reconciliation history for one task"},
+	{Usage: "tasks reconcile --outcome O --evidence ID --note TEXT --step-up-method M --idempotency-key K <taskId>", Description: "submit one manual evidence-backed decision for an Unknown task"},
 	{Usage: "mcp config generate --profile P --alias A --endpoint URL --contract-version V", Description: "print a paste-ready MCP client entry without writing anything"},
 	{Usage: "mcp config install --profile P --alias A --endpoint URL --contract-version V", Description: "install the entry, preserving other MCP servers and backing up first"},
 	{Usage: "mcp config list", Description: "list the MCP client configurations installed on this machine"},

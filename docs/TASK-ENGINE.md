@@ -399,10 +399,11 @@ human `tasks.read` authorization and current target-scope checks. `POST
   returns `409 idempotency_conflict`;
 - concurrency is protected by the existing task-state/attempt checks and ledger constraints; a
   correction after a confirmed decision appends a new row and never rewrites the original;
-- Agent, MCP and service credentials are refused; no CLI or MCP surface is expanded until their
-  identity contracts confirm it.
+- Agent, MCP and service credentials are refused; the human CLI commands `tasks reconciliations`
+  and `tasks reconcile` use the #317 stored browser session Cookie + CSRF and refuse the read-only
+  `FLEETOPS_SESSION` environment credential for mutations. MCP remains unexpanded.
 
-Remote read-only field observation (W04b), budget/backoff for new evidence windows and UI/CLI/MCP
+Remote read-only field observation (W04b), budget/backoff for new evidence windows and the Web UI
 presentation remain open under #162.
 
 ## Execution precheck

@@ -457,3 +457,57 @@ func formatTime(ts time.Time) string {
 
 	return ts.UTC().Format(time.RFC3339)
 }
+
+// ReconciliationHistory renders the append-only reconciliation ledger for one task.
+func (r *Renderer) ReconciliationHistory(w io.Writer, taskID string, list generated.ReconciliationList) {
+	heading(w, r.catalog.T(messages.MsgReconciliationsTitle))
+	summary := newBlock()
+	summary.add(r.catalog.T(messages.MsgLabelTaskID), taskID)
+	summary.add("", r.catalog.Tf(messages.MsgReconciliationsCount, map[string]string{
+		"count": strconv.Itoa(len(list.Items)),
+	}))
+	summary.flush(w)
+	if len(list.Items) == 0 {
+		fmt.Fprintln(w, r.catalog.T(messages.MsgReconciliationsEmpty))
+		return
+	}
+	for _, record := range list.Items {
+		fmt.Fprintln(w)
+		b := newBlock()
+		b.add(r.catalog.T(messages.MsgLabelSequence), strconv.FormatInt(record.Sequence, 10))
+		b.add(r.catalog.T(messages.MsgLabelKind), record.Kind)
+		b.add(r.catalog.T(messages.MsgLabelDecision), string(record.Decision))
+		b.add(r.catalog.T(messages.MsgLabelFrom), string(record.FromStatus))
+		b.add(r.catalog.T(messages.MsgLabelTo), string(record.ToStatus))
+		b.add(r.catalog.T(messages.MsgLabelAttempt), strconv.FormatInt(record.Attempt, 10))
+		b.add(r.catalog.T(messages.MsgLabelEvidence), record.EvidenceSnapshotID)
+		b.add(r.catalog.T(messages.MsgLabelReason), record.Reason)
+		b.add(r.catalog.T(messages.MsgLabelActor), string(record.ActorKind)+":"+record.ActorID)
+		if record.ActorRole != nil && *record.ActorRole != "" {
+			b.add(r.catalog.T(messages.MsgLabelRole), *record.ActorRole)
+		}
+		if record.StepUpMethod != nil {
+			b.add(r.catalog.T(messages.MsgLabelStepUpMethod), string(*record.StepUpMethod))
+		}
+		if record.StepUpAt != nil {
+			b.add(r.catalog.T(messages.MsgLabelStepUpAt), formatTime(*record.StepUpAt))
+		}
+		b.add(r.catalog.T(messages.MsgLabelCorrection), r.yesNo(record.Correction))
+		if record.Supersedes != nil && *record.Supersedes != "" {
+			b.add(r.catalog.T(messages.MsgLabelSupersedes), *record.Supersedes)
+		}
+		b.add(r.catalog.T(messages.MsgLabelCreated), formatTime(record.CreatedAt))
+		b.flush(w)
+	}
+}
+
+// ReconciliationTask renders the task returned after a manual reconciliation decision.
+func (r *Renderer) ReconciliationTask(w io.Writer, task generated.Task) {
+	b := newBlock()
+	b.add(r.catalog.T(messages.MsgLabelTaskID), string(task.ID))
+	b.add(r.catalog.T(messages.MsgLabelType), task.Type)
+	b.add(r.catalog.T(messages.MsgLabelStatus), string(task.Status))
+	b.add(r.catalog.T(messages.MsgLabelRisk), string(task.Risk))
+	b.add(r.catalog.T(messages.MsgLabelUpdated), formatTime(task.UpdatedAt))
+	b.flush(w)
+}
