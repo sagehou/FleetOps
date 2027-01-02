@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -71,7 +72,64 @@ func (s *Service) collectCore(ctx context.Context, task domain.Task, scope []dom
 		missing = append(missing, nodeMissing...)
 	}
 
+	observationItems, err := s.observationEvidence(ctx, task, cutoff)
+	if err != nil {
+		return nil, nil, domain.AuditChainPosition{}, "", err
+	}
+	items = append(items, observationItems...)
+
 	return items, missing, position, task.PlanFingerprint, nil
+}
+
+// observationEvidence freezes completed read-only observations for this task as
+// resource_snapshot items. Observations remain optional evidence: an older snapshot stays valid
+// when no result has landed yet, and a later completed observation can support a new window
+// without rewriting earlier snapshots.
+func (s *Service) observationEvidence(ctx context.Context, task domain.Task,
+	cutoff domain.Timestamp) ([]domain.EvidenceItem, error) {
+	observations, err := s.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read task observations: %w", err)
+	}
+	items := make([]domain.EvidenceItem, 0, len(observations))
+	for _, observation := range observations {
+		if observation.Status != domain.ObservationStatusCompleted ||
+			observation.ObservedAt == nil || observation.CompletedAt == nil {
+			continue
+		}
+		if observation.CompletedAt.After(cutoff) {
+			continue
+		}
+		itemID, err := s.newID()
+		if err != nil {
+			return nil, fmt.Errorf("generate observation evidence item id: %w", err)
+		}
+		taskID := task.ID
+		digest := strings.TrimPrefix(observation.ResultDigest, "sha256:")
+		items = append(items, domain.EvidenceItem{
+			ID:            itemID,
+			Kind:          domain.EvidenceKindResourceSnapshot,
+			Subject:       domain.EvidenceSubject{TaskID: &taskID},
+			Source:        domain.EvidenceSourceAgentCollected,
+			SourceID:      observation.ID,
+			Collector:     "agent:" + observation.AgentID,
+			CollectedAt:   *observation.CompletedAt,
+			ContentDigest: digest,
+			Sensitivity:   contract.SensitivityInternal,
+			Observation: &domain.ObservationEvidenceReference{
+				ObservationID: observation.ID,
+				NodeID:        observation.NodeID,
+				Attempt:       observation.Attempt,
+				Validator:     observation.Validator,
+				Status:        observation.ResultStatus,
+				ObservedAt:    *observation.ObservedAt,
+				CompletedAt:   *observation.CompletedAt,
+				ErrorCode:     observation.ErrorCode,
+				Findings:      append([]domain.ObservationFinding(nil), observation.Findings...),
+			},
+		})
+	}
+	return items, nil
 }
 
 // checkScope requires the requested coverage to be exactly the task's own node targets.

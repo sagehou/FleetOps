@@ -2171,6 +2171,78 @@ export interface OAuthClientCredentialsRequest {
 }
 
 /**
+ * Claim pending read-only observation requests for the authenticated Agent.
+ */
+export interface ObservationClaimRequest {
+  agent_id: AgentIdentityId;
+}
+
+/**
+ * Up to four pending observation requests dispatched to this Agent.
+ */
+export interface ObservationClaimResponse {
+  requests: ObservationRequest[];
+  server_time: Timestamp;
+}
+
+/**
+ * Bounded structured field result for one exact target resource id.
+ */
+export interface ObservationFinding {
+  target_resource_id: ResourceId;
+  kind: string;
+  found: boolean;
+  state?: Record<string, string> | undefined;
+  observed_at: Timestamp;
+}
+
+/**
+ * One bounded read-only field observation request for an Unknown task. It is bound to the
+ * exact task attempt, plan fingerprint, node, owning Agent and target resource ids and only
+ * selects a registered structured validator; it never carries a command or path.
+ */
+export interface ObservationRequest {
+  id: string;
+  task_id: TaskId;
+  attempt: number;
+  plan_fingerprint: string;
+  node_id: NodeId;
+  agent_id: AgentIdentityId;
+  operation: string;
+  validator: string;
+  target_resource_ids: ResourceId[];
+  requested_at: Timestamp;
+  valid_until: Timestamp;
+}
+
+/**
+ * Acknowledgement of one read-only observation result.
+ */
+export interface ObservationResultAck {
+  accepted: boolean;
+  duplicate: boolean;
+  status: string;
+  server_time?: Timestamp | undefined;
+}
+
+/**
+ * Structured result for one read-only observation request. The binding fields must echo the
+ * request; the terminal result is written once and duplicates replay without rewriting it.
+ */
+export interface ObservationResultRequest {
+  request_id: string;
+  task_id: TaskId;
+  attempt: number;
+  plan_fingerprint: string;
+  node_id: NodeId;
+  agent_id: AgentIdentityId;
+  status: "observed" | "unavailable" | "failed";
+  findings?: ObservationFinding[] | undefined;
+  error_code?: string | undefined;
+  observed_at: Timestamp;
+}
+
+/**
  * Start an Authorization Code + PKCE flow. The transaction state is stored server-side and
  * bound to this browser; the returned URL carries state and nonce but never a secret.
  */
@@ -3850,6 +3922,7 @@ export type ApiOperationId =
   | "changeAuthPassword"
   | "checkSkillUpdate"
   | "claimAgentLogRequest"
+  | "claimAgentObservations"
   | "claimAgentTask"
   | "completeAuthSetup"
   | "completeFirstMfaEnrollment"
@@ -3928,6 +4001,7 @@ export type ApiOperationId =
   | "regenerateRecoveryCodes"
   | "replaceAgentGrants"
   | "replaceUserScopes"
+  | "reportAgentObservation"
   | "reportTaskProgress"
   | "reportTaskResult"
   | "resetNodeTelemetryBaselines"
@@ -3981,6 +4055,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
   { operationId: "checkSkillUpdate", method: "POST", path: "/api/v1/skills/{name}/check-update", tag: "skills", deprecated: false },
   { operationId: "claimAgentLogRequest", method: "POST", path: "/api/v1/agent/log-requests/claim", tag: "agents", deprecated: false },
+  { operationId: "claimAgentObservations", method: "POST", path: "/api/v1/agent/observations/claim", tag: "operations", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },
   { operationId: "completeAuthSetup", method: "POST", path: "/api/v1/auth/setup/complete", tag: "auth", deprecated: false },
   { operationId: "completeFirstMfaEnrollment", method: "POST", path: "/api/v1/auth/mfa/enroll/complete", tag: "auth", deprecated: false },
@@ -4059,6 +4134,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "replaceAgentGrants", method: "PATCH", path: "/api/v1/agents/{agentId}/grants", tag: "agents", deprecated: false },
   { operationId: "replaceUserScopes", method: "PATCH", path: "/api/v1/users/{userId}/scopes", tag: "users", deprecated: false },
+  { operationId: "reportAgentObservation", method: "POST", path: "/api/v1/agent/observations/{observationId}/result", tag: "operations", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
   { operationId: "resetNodeTelemetryBaselines", method: "POST", path: "/api/v1/nodes/{nodeId}/telemetry/baselines/reset", tag: "telemetry", deprecated: false },

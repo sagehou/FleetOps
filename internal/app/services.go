@@ -726,6 +726,34 @@ type TaskService interface {
 	// ListReconciliations returns the append-only automatic and manual reconciliation ledger
 	// for one task after human read authorization and target-scope checks.
 	ListReconciliations(ctx context.Context, actor Actor, taskID domain.TaskID) ([]domain.ReconciliationRecord, error)
+	// ClaimUnknownObservations atomically claims bounded read-only observation requests for the
+	// authenticated Agent; it never authorizes a write.
+	ClaimUnknownObservations(ctx context.Context, actor Actor, agentID domain.AgentIdentityID) ([]domain.UnknownObservation, error)
+	// ReportUnknownObservation stores one terminal read-only result after binding, ownership,
+	// expiry and duplicate checks. Observations never change task state.
+	ReportUnknownObservation(ctx context.Context, actor Actor, observationID string, result ObservationResult) (ObservationAck, error)
+}
+
+// ObservationResult is the Agent-submitted read-only observation result for one request.
+type ObservationResult struct {
+	RequestID       string
+	TaskID          domain.TaskID
+	Attempt         int
+	PlanFingerprint string
+	NodeID          domain.NodeID
+	AgentID         domain.AgentIdentityID
+	Status          string
+	Findings        []domain.ObservationFinding
+	ErrorCode       string
+	ObservedAt      domain.Timestamp
+}
+
+// ObservationAck reports whether a result was stored or replayed as an exact duplicate.
+type ObservationAck struct {
+	Accepted   bool
+	Duplicate  bool
+	Status     string
+	ServerTime domain.Timestamp
 }
 
 // OperationService owns the fixed, allowlisted lifecycle operations of Issue #21.

@@ -282,6 +282,24 @@ type TaskRepository interface {
 	CountReconciliations(ctx context.Context, taskID domain.TaskID, kind string) (int, error)
 	// ListReconciliations returns one task's records in decision order.
 	ListReconciliations(ctx context.Context, taskID domain.TaskID) ([]TaskReconciliation, error)
+
+	// UnknownObservationTasks returns up to limit unknown tasks for the independent remote
+	// observation scheduling pass, regardless of the local automatic-check budget.
+	UnknownObservationTasks(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
+	// CreateUnknownObservation inserts one read-only observation request.
+	CreateUnknownObservation(ctx context.Context, observation domain.UnknownObservation) error
+	// ClaimUnknownObservations transitions up to limit pending requests for one Agent to
+	// dispatched and returns them in request order.
+	ClaimUnknownObservations(ctx context.Context, agentID domain.AgentIdentityID, nodeID domain.NodeID, now domain.Timestamp, limit int) ([]domain.UnknownObservation, error)
+	// ListUnknownObservations returns one task's requests in creation order.
+	ListUnknownObservations(ctx context.Context, taskID domain.TaskID) ([]domain.UnknownObservation, error)
+	// GetUnknownObservation reads one request by id.
+	GetUnknownObservation(ctx context.Context, id string) (domain.UnknownObservation, error)
+	// CompleteUnknownObservation writes a terminal result exactly once while the request is
+	// dispatched; a concurrent second result fails with ErrConflict.
+	CompleteUnknownObservation(ctx context.Context, observation domain.UnknownObservation) error
+	// ExpireUnknownObservations marks pending/dispatched requests whose validity elapsed.
+	ExpireUnknownObservations(ctx context.Context, now domain.Timestamp) error
 }
 
 // TaskStepConfirmation is one durable one-time write permit issued for a fixed step write (#291).

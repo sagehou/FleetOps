@@ -2056,8 +2056,8 @@ func (s *Service) recordAudit(ctx context.Context, repos persistence.Repositorie
 // recordAuditOutcome appends one task audit event with an explicit outcome. It exists for the
 // decisions whose semantics are not "success": a denied request and an unresolved reconciliation
 // are facts the chain has to state, not refusals the chain should dress as successes.
-func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, outcome contract.AuditOutcome, task domain.Task, trigger *string, detail map[string]any) error {
-	_, err := s.appendAuditEvent(ctx, repos, actor, action, outcome, task, trigger, detail)
+func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, outcome contract.AuditOutcome, task domain.Task, detail map[string]any) error {
+	_, err := s.appendAuditEvent(ctx, repos, actor, action, outcome, task, nil, detail)
 	return err
 }
 

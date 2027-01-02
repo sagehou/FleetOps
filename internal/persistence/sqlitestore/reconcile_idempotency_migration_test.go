@@ -58,8 +58,8 @@ func TestTaskReconciliationIdempotencyMigration0044(t *testing.T) {
 		t.Fatalf("upgrade through 0044: %v", err)
 	}
 	applied, _, err := store.SchemaVersion(ctx)
-	if err != nil || applied != 44 {
-		t.Fatalf("schema version = %d err=%v, want 44", applied, err)
+	if err != nil || applied < 44 {
+		t.Fatalf("schema version = %d err=%v, want at least 44", applied, err)
 	}
 	var columns []string
 	rows, err := store.Database().Reader().QueryContext(ctx, `PRAGMA table_info(task_reconciliations)`)

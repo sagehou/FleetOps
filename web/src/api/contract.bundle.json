@@ -3551,6 +3551,147 @@
         }
       }
     },
+    "/api/v1/agent/observations/claim": {
+      "post": {
+        "operationId": "claimAgentObservations",
+        "tags": [
+          "operations"
+        ],
+        "summary": "Claim pending read-only Unknown observation requests",
+        "description": "Claims up to four pending read-only observation requests bound to this authenticated\nAgent. Requests are valid only for their fixed binding and validity window and never\nauthorize a host write.\n",
+        "security": [
+          {
+            "agentSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationClaimRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Claimed observation requests, possibly empty.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationClaimResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/agent/observations/{observationId}/result": {
+      "parameters": [
+        {
+          "name": "observationId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "reportAgentObservation",
+        "tags": [
+          "operations"
+        ],
+        "summary": "Report a read-only observation result",
+        "description": "Stores one bounded structured result for a dispatched observation request. The binding\nfields must match the request, the authenticated Agent must own it, late results after\nexpiry are refused, duplicates of the same terminal content are acknowledged without\nrewriting, and a different result for a completed request conflicts.\n",
+        "security": [
+          {
+            "agentSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationResultRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Observation result acknowledged.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationResultAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/agent/tasks/{taskId}/progress": {
       "parameters": [
         {
@@ -13163,6 +13304,225 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 3600
+          }
+        }
+      },
+      "ObservationClaimRequest": {
+        "type": "object",
+        "description": "Claim pending read-only observation requests for the authenticated Agent.",
+        "required": [
+          "agent_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          }
+        }
+      },
+      "ObservationRequest": {
+        "type": "object",
+        "description": "One bounded read-only field observation request for an Unknown task. It is bound to the\nexact task attempt, plan fingerprint, node, owning Agent and target resource ids and only\nselects a registered structured validator; it never carries a command or path.\n",
+        "required": [
+          "id",
+          "task_id",
+          "attempt",
+          "plan_fingerprint",
+          "node_id",
+          "agent_id",
+          "operation",
+          "validator",
+          "target_resource_ids",
+          "requested_at",
+          "valid_until"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "plan_fingerprint": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          },
+          "operation": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "validator": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_.-]*$"
+          },
+          "target_resource_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/ResourceId"
+            }
+          },
+          "requested_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "valid_until": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "ObservationClaimResponse": {
+        "type": "object",
+        "description": "Up to four pending observation requests dispatched to this Agent.",
+        "required": [
+          "requests",
+          "server_time"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "requests": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/ObservationRequest"
+            }
+          },
+          "server_time": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "ObservationFinding": {
+        "type": "object",
+        "description": "Bounded structured field result for one exact target resource id.",
+        "required": [
+          "target_resource_id",
+          "kind",
+          "found",
+          "observed_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "target_resource_id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_.-]*$"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "object",
+            "maxProperties": 16,
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "ObservationResultRequest": {
+        "type": "object",
+        "description": "Structured result for one read-only observation request. The binding fields must echo the\nrequest; the terminal result is written once and duplicates replay without rewriting it.\n",
+        "required": [
+          "request_id",
+          "task_id",
+          "attempt",
+          "plan_fingerprint",
+          "node_id",
+          "agent_id",
+          "status",
+          "observed_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "plan_fingerprint": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "unavailable",
+              "failed"
+            ]
+          },
+          "findings": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/ObservationFinding"
+            }
+          },
+          "error_code": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_.-]*$"
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "ObservationResultAck": {
+        "type": "object",
+        "description": "Acknowledgement of one read-only observation result.",
+        "required": [
+          "accepted",
+          "duplicate",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "server_time": {
+            "$ref": "#/components/schemas/Timestamp"
           }
         }
       },

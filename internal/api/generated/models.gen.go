@@ -2094,6 +2094,72 @@ type OAuthClientCredentialsRequest struct {
 	ClientSecret string `json:"client_secret"`
 }
 
+// ObservationClaimRequest is the generated Go form of the `ObservationClaimRequest` schema.
+// Claim pending read-only observation requests for the authenticated Agent.
+type ObservationClaimRequest struct {
+	AgentID AgentIdentityID `json:"agent_id"`
+}
+
+// ObservationClaimResponse is the generated Go form of the `ObservationClaimResponse` schema.
+// Up to four pending observation requests dispatched to this Agent.
+type ObservationClaimResponse struct {
+	Requests   []ObservationRequest `json:"requests"`
+	ServerTime Timestamp            `json:"server_time"`
+}
+
+// ObservationFinding is the generated Go form of the `ObservationFinding` schema.
+// Bounded structured field result for one exact target resource id.
+type ObservationFinding struct {
+	TargetResourceID ResourceID        `json:"target_resource_id"`
+	Kind             string            `json:"kind"`
+	Found            bool              `json:"found"`
+	State            map[string]string `json:"state,omitempty"`
+	ObservedAt       Timestamp         `json:"observed_at"`
+}
+
+// ObservationRequest is the generated Go form of the `ObservationRequest` schema.
+// One bounded read-only field observation request for an Unknown task. It is bound to the
+// exact task attempt, plan fingerprint, node, owning Agent and target resource ids and only
+// selects a registered structured validator; it never carries a command or path.
+type ObservationRequest struct {
+	ID                string          `json:"id"`
+	TaskID            TaskID          `json:"task_id"`
+	Attempt           int64           `json:"attempt"`
+	PlanFingerprint   string          `json:"plan_fingerprint"`
+	NodeID            NodeID          `json:"node_id"`
+	AgentID           AgentIdentityID `json:"agent_id"`
+	Operation         string          `json:"operation"`
+	Validator         string          `json:"validator"`
+	TargetResourceIds []ResourceID    `json:"target_resource_ids"`
+	RequestedAt       Timestamp       `json:"requested_at"`
+	ValidUntil        Timestamp       `json:"valid_until"`
+}
+
+// ObservationResultAck is the generated Go form of the `ObservationResultAck` schema.
+// Acknowledgement of one read-only observation result.
+type ObservationResultAck struct {
+	Accepted   bool       `json:"accepted"`
+	Duplicate  bool       `json:"duplicate"`
+	Status     string     `json:"status"`
+	ServerTime *Timestamp `json:"server_time,omitempty"`
+}
+
+// ObservationResultRequest is the generated Go form of the `ObservationResultRequest` schema.
+// Structured result for one read-only observation request. The binding fields must echo the
+// request; the terminal result is written once and duplicates replay without rewriting it.
+type ObservationResultRequest struct {
+	RequestID       string               `json:"request_id"`
+	TaskID          TaskID               `json:"task_id"`
+	Attempt         int64                `json:"attempt"`
+	PlanFingerprint string               `json:"plan_fingerprint"`
+	NodeID          NodeID               `json:"node_id"`
+	AgentID         AgentIdentityID      `json:"agent_id"`
+	Status          string               `json:"status"`
+	Findings        []ObservationFinding `json:"findings,omitempty"`
+	ErrorCode       *string              `json:"error_code,omitempty"`
+	ObservedAt      Timestamp            `json:"observed_at"`
+}
+
 // OidcAuthorizeRequest is the generated Go form of the `OidcAuthorizeRequest` schema.
 // Start an Authorization Code + PKCE flow. The transaction state is stored server-side and
 // bound to this browser; the returned URL carries state and nonce but never a secret.

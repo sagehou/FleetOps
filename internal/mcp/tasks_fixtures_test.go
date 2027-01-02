@@ -294,3 +294,11 @@ func (f *fakeTaskService) ReconcileUnknownIdempotent(context.Context, app.Actor,
 func (f *fakeTaskService) ListReconciliations(context.Context, app.Actor, domain.TaskID) ([]domain.ReconciliationRecord, error) {
 	return nil, app.NewAuthError(app.AuthCodePermissionDenied, "reconciliation history is not exposed over MCP")
 }
+
+func (f *fakeTaskService) ClaimUnknownObservations(context.Context, app.Actor, domain.AgentIdentityID) ([]domain.UnknownObservation, error) {
+	return nil, app.NewAuthError(app.AuthCodePermissionDenied, "observations are not exposed over MCP")
+}
+
+func (f *fakeTaskService) ReportUnknownObservation(context.Context, app.Actor, string, app.ObservationResult) (app.ObservationAck, error) {
+	return app.ObservationAck{}, app.NewAuthError(app.AuthCodePermissionDenied, "observations are not exposed over MCP")
+}

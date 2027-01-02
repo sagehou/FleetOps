@@ -403,8 +403,37 @@ human `tasks.read` authorization and current target-scope checks. `POST
   and `tasks reconcile` use the #317 stored browser session Cookie + CSRF and refuse the read-only
   `FLEETOPS_SESSION` environment credential for mutations. MCP remains unexpanded.
 
-Remote read-only field observation (W04b), budget/backoff for new evidence windows and the Web UI
-presentation remain open under #162.
+### Read-only field observation (#162 W04b slice)
+
+The automatic sweep may also queue one bounded, persisted read-only observation request for an
+Unknown task whose operation has a registered validator (`systemd_unit_state` or
+`docker_container_state`) and whose last attempt Agent is still active on the task node. The
+request binds the task, attempt, plan fingerprint, node, owning Agent, exact target resource ids,
+request id and validity window; it carries no command, path or write permission.
+
+- Delivery uses the existing signed Agent transport: `POST /api/v1/agent/observations/claim`
+  claims up to four pending requests for the authenticated Agent, and `POST
+  /api/v1/agent/observations/{observationId}/result` stores one terminal structured result. The
+  Agent loop only calls read-only adapter methods (`ListUnits`, `ListContainers`) and never touches
+  a lifecycle/package mutation adapter.
+- Authorization is rechecked at dispatch and storage: an inactive identity, another Agent, another
+  node, an expired request, a pending (unclaimed) request, mismatched task/attempt/fingerprint
+  binding, out-of-target findings, unbounded state or a changed duplicate is refused. The same
+  terminal result replays as a duplicate without rewriting the row; terminal rows are immutable.
+- Remote attempts are persisted in `unknown_observations` (migration 0045) with a separate budget
+  of 2 requests per task and a 2-minute backoff after a terminal result, counted on request creation
+  (including expired or failed requests). They do not share the 3-check local snapshot re-read
+  budget and never transition the task: automatic checks remain `unresolved`.
+- A completed observation is included as an optional `resource_snapshot` evidence item with an
+  `ObservationEvidenceReference` when a new evidence snapshot is frozen, preserving source time,
+  finding fields and result digest. Older snapshots and earlier decisions remain immutable; a later
+  evidence window can support a correction under the rule above.
+- Scheduling requires an active same-node Agent identity on the last attempt; the Control Plane
+  queues requests independently of the Agent runtime loop. An Agent only claims when its
+  observation client is enabled (explicit transport or opted-in `-task-polling`); unpolled requests
+  expire and count against the persisted remote budget. Production `-task-polling` stays off by
+  default. Package batches have no registered observation validator yet and remain
+  local-snapshot-only.
 
 ## Execution precheck
 

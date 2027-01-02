@@ -120,6 +120,10 @@ type Options struct {
 	// default so production polling stays disabled until #291's per-write confirmation is
 	// deployed; an explicitly supplied TaskClient does not require it.
 	TaskPolling bool
+	// ObservationClient is the signed Agent transport for bounded read-only observations.
+	// It is independent of task mutation and only enabled when explicitly supplied or built
+	// alongside opted-in task polling.
+	ObservationClient telemetry.ObservationClient
 	// TaskExecutor runs claimed work. Without an executor the loop claims nothing, because an
 	// Agent that takes a lease on work it cannot perform strands it until the lease expires.
 	TaskExecutor TaskExecutor
@@ -181,6 +185,7 @@ type Runtime struct {
 	timeout          time.Duration
 	now              func() time.Time
 	taskLoop         *TaskLoop
+	observationLoop  *ObservationLoop
 	helperStatus     HelperStatus
 
 	shutdownOnce sync.Once
@@ -331,6 +336,11 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	observationLoop, err := buildObservationLoop(ctx, options, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 
 	// Report the first missing prerequisite. Task polling is optional, so a disabled
 	// component does not change process liveness or database/config readiness.
@@ -362,6 +372,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		timeout:          options.ShutdownTimeout,
 		now:              options.Now,
 		taskLoop:         taskLoop,
+		observationLoop:  observationLoop,
 		helperStatus:     helperStatus,
 	}
 
@@ -583,7 +594,8 @@ func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, n
 // server URL is a broken install, so it fails at startup instead of silently running with
 // telemetry disabled while an operator believes the Agent is reporting.
 func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Options, error) {
-	if options.Uploader != nil && options.Fetcher != nil && (!options.TaskPolling || options.TaskClient != nil) {
+	if options.Uploader != nil && options.Fetcher != nil &&
+		(!options.TaskPolling || (options.TaskClient != nil && options.ObservationClient != nil)) {
 		return options, nil
 	}
 	stored, err := state.NewIdentityStore(db).Load(ctx)
@@ -640,6 +652,9 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 		// disk key are the only credential a standalone Agent has. The explicit opt-in keeps
 		// production polling off until #291's per-write confirmation is deployed (#169).
 		options.TaskClient = client
+	}
+	if options.ObservationClient == nil && options.TaskPolling {
+		options.ObservationClient = client
 	}
 	if options.Rotation == nil {
 		options.Rotation = &RotationOptions{

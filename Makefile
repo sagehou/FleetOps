@@ -533,7 +533,7 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 
 STEPUP_DIR ?= $(DIST_DIR)/stepup
 STEPUP_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
-STEPUP_TEST_RUN ?= TestStepUp|TestEmergencyOverride|TestUnknownReconciliation|TestAutomaticUnknownCheck|TestAutomaticUnknownQueue|TestReconciliation
+STEPUP_TEST_RUN ?= TestStepUp|TestEmergencyOverride|TestUnknownReconciliation|TestUnknownObservation|TestObservationRemote|TestAutomaticUnknownCheck|TestAutomaticUnknownQueue|TestReconciliation
 
 .PHONY: stepup-test
 stepup-test: ## Run the step-up, override and Unknown reconciliation tests
@@ -579,6 +579,9 @@ stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up
 		TestUnknownReconciliationRequiresTheSnapshotAttempt \
 		TestUnknownReconciliationRefusesARunningTaskSnapshot \
 		TestUnknownReconciliationCorrectionIsAppended \
+		TestUnknownObservationRequestClaimReportAndDuplicate \
+		TestUnknownObservationExpiryBackoffBudgetAndLateResult \
+		TestObservationRemoteBudgetSurvivesLocalCheckExhaustion \
 		TestAutomaticUnknownQueueSkipsExhausted \
 		TestAutomaticUnknownCheckRollbackAndContention \
 		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
