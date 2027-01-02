@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -90,16 +91,7 @@ func (s *Service) ReportUnknownObservation(ctx context.Context, actor app.Actor,
 	}
 	now := s.Now()
 	ack := app.ObservationAck{ServerTime: now}
-	if existing, lookupErr := s.store.Tasks().GetUnknownObservation(ctx, observationID); lookupErr == nil {
-		if (existing.Status == domain.ObservationStatusPending || existing.Status == domain.ObservationStatusDispatched) &&
-			!now.Before(existing.ValidUntil) {
-			if expireErr := s.store.Tasks().ExpireUnknownObservations(ctx, now); expireErr != nil {
-				return app.ObservationAck{}, mapStoreError(expireErr)
-			}
-			return app.ObservationAck{}, app.NewAuthError(app.AuthCodeStateTransitionRejected,
-				"the observation request expired before the result arrived")
-		}
-	}
+	var refusal error
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		observation, err := repos.Tasks().GetUnknownObservation(ctx, observationID)
 		if err != nil {
@@ -137,21 +129,25 @@ func (s *Service) ReportUnknownObservation(ctx context.Context, actor app.Actor,
 			return app.NewAuthError(app.AuthCodeConflict,
 				"a different result was already stored for this observation")
 		case domain.ObservationStatusExpired:
-			return app.NewAuthError(app.AuthCodeStateTransitionRejected,
+			refusal = app.NewAuthError(app.AuthCodeStateTransitionRejected,
 				"the observation request expired before the result arrived")
+			return nil
 		case domain.ObservationStatusPending:
-			return app.NewAuthError(app.AuthCodeStateTransitionRejected,
+			refusal = app.NewAuthError(app.AuthCodeStateTransitionRejected,
 				"the observation request was not claimed")
+			return nil
 		case domain.ObservationStatusDispatched:
 		default:
-			return app.NewAuthError(app.AuthCodeStateTransitionRejected, "the observation request is not reportable")
+			refusal = app.NewAuthError(app.AuthCodeStateTransitionRejected, "the observation request is not reportable")
+			return nil
 		}
 		if !now.Before(observation.ValidUntil) {
 			if err := repos.Tasks().ExpireUnknownObservations(ctx, now); err != nil {
 				return err
 			}
-			return app.NewAuthError(app.AuthCodeStateTransitionRejected,
+			refusal = app.NewAuthError(app.AuthCodeStateTransitionRejected,
 				"the observation request expired before the result arrived")
+			return nil
 		}
 		if err := validateObservationFindingsForRequest(observation, result); err != nil {
 			return err
@@ -199,6 +195,9 @@ func (s *Service) ReportUnknownObservation(ctx context.Context, actor app.Actor,
 	})
 	if err != nil {
 		return app.ObservationAck{}, mapStoreError(err)
+	}
+	if refusal != nil {
+		return app.ObservationAck{}, refusal
 	}
 	return ack, nil
 }
@@ -279,14 +278,14 @@ func validateObservationFindingsForRequest(observation domain.UnknownObservation
 }
 
 func validObservationCode(value string) bool {
-	if value == "" || len(value) > 64 {
+	if value == "" || len(value) > 64 || value[0] < 'a' || value[0] > 'z' {
 		return false
 	}
-	for index := 0; index < len(value); index++ {
+	for index := 1; index < len(value); index++ {
 		ch := value[index]
 		switch {
 		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
-		case ch == '_' || ch == '.' || ch == '-' || ch == ':' || ch == '=':
+		case ch == '_' || ch == '.' || ch == '-':
 		default:
 			return false
 		}
@@ -299,12 +298,27 @@ func observationResultDigest(result app.ObservationResult) (string, error) {
 	sort.Slice(findings, func(left, right int) bool {
 		return findings[left].TargetResourceID < findings[right].TargetResourceID
 	})
+	type digestFinding struct {
+		TargetResourceID domain.ResourceID `json:"target_resource_id"`
+		Kind             string            `json:"kind"`
+		Found            bool              `json:"found"`
+		State            map[string]string `json:"state"`
+		ObservedAt       string            `json:"observed_at"`
+	}
+	digestFindings := make([]digestFinding, 0, len(findings))
+	for _, finding := range findings {
+		digestFindings = append(digestFindings, digestFinding{
+			TargetResourceID: finding.TargetResourceID, Kind: finding.Kind, Found: finding.Found,
+			State: finding.State, ObservedAt: finding.ObservedAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
 	payload, err := json.Marshal(struct {
-		Status     string                      `json:"status"`
-		ErrorCode  string                      `json:"error_code"`
-		ObservedAt domain.Timestamp            `json:"observed_at"`
-		Findings   []domain.ObservationFinding `json:"findings"`
-	}{Status: result.Status, ErrorCode: result.ErrorCode, ObservedAt: result.ObservedAt, Findings: findings})
+		Status     string          `json:"status"`
+		ErrorCode  string          `json:"error_code"`
+		ObservedAt string          `json:"observed_at"`
+		Findings   []digestFinding `json:"findings"`
+	}{Status: result.Status, ErrorCode: result.ErrorCode,
+		ObservedAt: result.ObservedAt.UTC().Format(time.RFC3339Nano), Findings: digestFindings})
 	if err != nil {
 		return "", err
 	}

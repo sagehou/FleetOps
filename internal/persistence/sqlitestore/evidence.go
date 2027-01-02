@@ -929,9 +929,13 @@ func evidenceReferenceDocument(item domain.EvidenceItem) map[string]any {
 		}
 		return map[string]any{
 			"observation_id": item.Observation.ObservationID,
+			"node_id":        item.Observation.NodeID,
+			"attempt":        item.Observation.Attempt,
 			"validator":      item.Observation.Validator,
 			"status":         item.Observation.Status,
 			"observed_at":    formatTime(item.Observation.ObservedAt),
+			"completed_at":   formatTime(item.Observation.CompletedAt),
+			"error_code":     item.Observation.ErrorCode,
 			"findings":       findings,
 		}
 	default:
@@ -1032,10 +1036,16 @@ func decodeEvidenceReference(raw string) (evidenceReference, error) {
 	case hasKey(document, "observation_id"):
 		reference := &domain.ObservationEvidenceReference{
 			ObservationID: stringField(document, "observation_id"),
+			NodeID:        stringField(document, "node_id"),
+			Attempt:       intField(document, "attempt"),
 			Validator:     stringField(document, "validator"),
 			Status:        stringField(document, "status"),
+			ErrorCode:     stringField(document, "error_code"),
 		}
 		if reference.ObservedAt, err = requiredInstantField(document, "observed_at"); err != nil {
+			return evidenceReference{}, corruption(err)
+		}
+		if reference.CompletedAt, err = requiredInstantField(document, "completed_at"); err != nil {
 			return evidenceReference{}, corruption(err)
 		}
 		rawFindings, ok := document["findings"].([]any)

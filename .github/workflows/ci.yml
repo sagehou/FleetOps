@@ -5492,6 +5492,9 @@ jobs:
             TestUnknownReconciliationRequiresTheSnapshotAttempt
             TestUnknownReconciliationRefusesARunningTaskSnapshot
             TestUnknownReconciliationCorrectionIsAppended
+            TestUnknownObservationRequestClaimReportAndDuplicate
+            TestUnknownObservationExpiryBackoffBudgetAndLateResult
+            TestObservationRemoteBudgetSurvivesLocalCheckExhaustion
             TestAutomaticUnknownQueueSkipsExhausted
             TestAutomaticUnknownCheckRollbackAndContention
             TestAutomaticUnknownCheckIsBoundedAndReadOnly

@@ -283,6 +283,9 @@ type TaskRepository interface {
 	// ListReconciliations returns one task's records in decision order.
 	ListReconciliations(ctx context.Context, taskID domain.TaskID) ([]TaskReconciliation, error)
 
+	// UnknownObservationTasks returns up to limit unknown tasks for the independent remote
+	// observation scheduling pass, regardless of the local automatic-check budget.
+	UnknownObservationTasks(ctx context.Context, limit int) ([]domain.Task, error)
 	// CreateUnknownObservation inserts one read-only observation request.
 	CreateUnknownObservation(ctx context.Context, observation domain.UnknownObservation) error
 	// ClaimUnknownObservations transitions up to limit pending requests for one Agent to

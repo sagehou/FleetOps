@@ -247,3 +247,26 @@ func scanObservationRow(row observationScanner) (domain.UnknownObservation, erro
 	}
 	return observation, nil
 }
+
+// UnknownObservationTasks lists unknown tasks for the independent remote observation sweep.
+func (t *taskRepo) UnknownObservationTasks(ctx context.Context, limit int) ([]domain.Task, error) {
+	rows, err := t.r.read().QueryContext(ctx, `SELECT `+taskColumns+`
+		FROM tasks t WHERE t.status = 'unknown'
+		ORDER BY t.updated_at, t.id LIMIT ?`, clampTaskLimit(limit))
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	tasks := make([]domain.Task, 0, 16)
+	for rows.Next() {
+		task, scanErr := scanTaskRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return tasks, nil
+}

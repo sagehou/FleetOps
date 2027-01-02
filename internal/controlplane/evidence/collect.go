@@ -97,7 +97,7 @@ func (s *Service) observationEvidence(ctx context.Context, task domain.Task,
 			observation.ObservedAt == nil || observation.CompletedAt == nil {
 			continue
 		}
-		if observation.ObservedAt.After(cutoff) || observation.CompletedAt.After(cutoff) {
+		if observation.CompletedAt.After(cutoff) {
 			continue
 		}
 		itemID, err := s.newID()
@@ -113,14 +113,18 @@ func (s *Service) observationEvidence(ctx context.Context, task domain.Task,
 			Source:        domain.EvidenceSourceAgentCollected,
 			SourceID:      observation.ID,
 			Collector:     "agent:" + observation.AgentID,
-			CollectedAt:   *observation.ObservedAt,
+			CollectedAt:   *observation.CompletedAt,
 			ContentDigest: digest,
 			Sensitivity:   contract.SensitivityInternal,
 			Observation: &domain.ObservationEvidenceReference{
 				ObservationID: observation.ID,
+				NodeID:        observation.NodeID,
+				Attempt:       observation.Attempt,
 				Validator:     observation.Validator,
 				Status:        observation.ResultStatus,
 				ObservedAt:    *observation.ObservedAt,
+				CompletedAt:   *observation.CompletedAt,
+				ErrorCode:     observation.ErrorCode,
 				Findings:      append([]domain.ObservationFinding(nil), observation.Findings...),
 			},
 		})

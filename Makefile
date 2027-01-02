@@ -579,6 +579,9 @@ stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up
 		TestUnknownReconciliationRequiresTheSnapshotAttempt \
 		TestUnknownReconciliationRefusesARunningTaskSnapshot \
 		TestUnknownReconciliationCorrectionIsAppended \
+		TestUnknownObservationRequestClaimReportAndDuplicate \
+		TestUnknownObservationExpiryBackoffBudgetAndLateResult \
+		TestObservationRemoteBudgetSurvivesLocalCheckExhaustion \
 		TestAutomaticUnknownQueueSkipsExhausted \
 		TestAutomaticUnknownCheckRollbackAndContention \
 		TestAutomaticUnknownCheckIsBoundedAndReadOnly \

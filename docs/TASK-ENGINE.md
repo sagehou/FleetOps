@@ -428,9 +428,12 @@ request id and validity window; it carries no command, path or write permission.
   `ObservationEvidenceReference` when a new evidence snapshot is frozen, preserving source time,
   finding fields and result digest. Older snapshots and earlier decisions remain immutable; a later
   evidence window can support a correction under the rule above.
-- Remote requests are only scheduled when task polling transport/loop is opted in; production
-  `-task-polling` stays off by default. Package batches have no registered observation validator
-  yet and remain local-snapshot-only.
+- Scheduling requires an active same-node Agent identity on the last attempt; the Control Plane
+  queues requests independently of the Agent runtime loop. An Agent only claims when its
+  observation client is enabled (explicit transport or opted-in `-task-polling`); unpolled requests
+  expire and count against the persisted remote budget. Production `-task-polling` stays off by
+  default. Package batches have no registered observation validator yet and remain
+  local-snapshot-only.
 
 ## Execution precheck
 

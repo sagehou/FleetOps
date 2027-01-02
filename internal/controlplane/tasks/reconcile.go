@@ -564,12 +564,10 @@ func snapshotScopeMatchesTask(scope []domain.ResourceScope, targets []domain.Res
 
 // SweepUnknownOutcomes performs the bounded automatic read-only check of unknown outcomes.
 //
-// The check is deliberately weak, and says so: the Control Plane has no channel to read the host
-// back after an Agent vanished, so an automatic pass can only re-read the evidence it already
-// holds. It therefore never changes a task state; it records one `unresolved` ledger row per
-// bounded attempt and, once the budget is spent, stops so an operator has to decide. That is the
-// honest implementation of "automatic, bounded, read-only; keep Unknown when it cannot confirm":
-// inventing a conclusion here is exactly how an unknown gets silently turned into failed.
+// The local pass re-reads frozen evidence under its own 3-check budget and records an
+// `unresolved` ledger row; it never changes a task state. A separate persisted remote sweep then
+// queues bounded read-only observation requests for active same-node Agents under its own budget
+// and backoff. Neither pass can resolve a task; a human decision remains required.
 func (s *Service) SweepUnknownOutcomes(ctx context.Context, now domain.Timestamp) (int, error) {
 	if err := s.store.Tasks().ExpireUnknownObservations(ctx, now); err != nil {
 		return 0, fmt.Errorf("expire unknown observations: %w", err)
@@ -590,7 +588,61 @@ func (s *Service) SweepUnknownOutcomes(ctx context.Context, now domain.Timestamp
 			checked++
 		}
 	}
+	if err := s.sweepUnknownObservations(ctx, now); err != nil {
+		problems = append(problems, err)
+	}
 	return checked, errors.Join(problems...)
+}
+
+// sweepUnknownObservations runs independently of the local automatic-check budget so the
+// persisted remote observation budget and backoff are actually reachable after local checks stop.
+func (s *Service) sweepUnknownObservations(ctx context.Context, now domain.Timestamp) error {
+	tasks, err := s.store.Tasks().UnknownObservationTasks(ctx, SweepBatch)
+	if err != nil {
+		return fmt.Errorf("list observation tasks: %w", err)
+	}
+	problems := make([]error, 0, len(tasks))
+	for _, task := range tasks {
+		if err := s.scheduleObservationForTask(ctx, task.ID, now); err != nil {
+			problems = append(problems, fmt.Errorf("schedule observation for task %s: %w", task.ID, err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func (s *Service) scheduleObservationForTask(ctx context.Context, taskID domain.TaskID, now domain.Timestamp) error {
+	return s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		current, err := repos.Tasks().GetTask(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if current.Status() != contract.TaskStatusUnknown {
+			return nil
+		}
+		attempt := 0
+		latest, attemptErr := repos.Tasks().LatestAttempt(ctx, current.ID)
+		switch {
+		case attemptErr == nil:
+			attempt = latest.Attempt
+		case !errors.Is(attemptErr, persistence.ErrNotFound):
+			return attemptErr
+		}
+		observation, err := s.scheduleObservationTx(ctx, repos, current, attempt, now)
+		if err != nil || observation == nil {
+			return err
+		}
+		return s.recordAuditOutcome(ctx, repos, systemActor(), domain.AuditActionTaskUnknownChecked,
+			contract.AuditOutcomeUnknown, current, map[string]any{
+				"observation_id":        observation.ID,
+				"observation_remote":    true,
+				"observation_state":     observation.Status,
+				"observation_validator": observation.Validator,
+				"observation_node_id":   observation.NodeID,
+				"observation_agent_id":  observation.AgentID,
+				"observation_targets":   len(observation.TargetResourceIDs),
+				"needs_manual":          true,
+			})
+	})
 }
 
 // recordAutomaticUnknownCheck appends one bounded automatic check for a task, if the budget is
@@ -687,10 +739,6 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 		if err := repos.Tasks().CreateReconciliation(ctx, record); err != nil {
 			return err
 		}
-		observation, err := s.scheduleObservationTx(ctx, repos, current, attempt, now)
-		if err != nil {
-			return err
-		}
 		recorded = true
 		detail := map[string]any{
 			"reconciliation_id":    checkID,
@@ -717,13 +765,6 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 		}
 		if evidenceTaskStatus != "" {
 			detail["evidence_task_status"] = evidenceTaskStatus
-		}
-		if observation != nil {
-			detail["observation_id"] = observation.ID
-			detail["observation_validator"] = observation.Validator
-			detail["observation_status"] = observation.Status
-			detail["observation_node_id"] = observation.NodeID
-			detail["observation_agent_id"] = observation.AgentID
 		}
 		return s.recordAuditOutcome(ctx, repos, systemActor(), domain.AuditActionTaskUnknownChecked,
 			contract.AuditOutcomeUnknown, current, detail)

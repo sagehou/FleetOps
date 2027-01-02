@@ -109,6 +109,14 @@ func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
 		t.Fatalf("a pending observation must not be duplicated: %+v err=%v", observations, err)
 	}
 	agent := resolvedAgentActor(t, h)
+	pendingResult := app.ObservationResult{
+		RequestID: request.ID, TaskID: task.ID, Attempt: 1, PlanFingerprint: task.PlanFingerprint,
+		NodeID: testNodeID, AgentID: testAgentID, Status: domain.ObservationResultUnavailable,
+		ErrorCode: "capability_unavailable", ObservedAt: h.clock.Now(),
+	}
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, pendingResult); !isAuthCode(err, app.AuthCodeStateTransitionRejected) {
+		t.Fatalf("report before claim = %v, want state_transition_rejected", err)
+	}
 	claimed, err := h.engine.ClaimUnknownObservations(ctx, agent, testAgentID)
 	if err != nil || len(claimed) != 1 || claimed[0].Status != domain.ObservationStatusDispatched {
 		t.Fatalf("claimed = %+v err=%v", claimed, err)
@@ -178,10 +186,12 @@ func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
 	for _, item := range snapshot.Items {
 		if item.Kind == domain.EvidenceKindResourceSnapshot && item.Observation != nil {
 			if item.Observation.ObservationID != request.ID || item.SourceID != request.ID ||
-				item.Observation.Status != domain.ObservationResultObserved ||
+				item.Observation.NodeID != testNodeID || item.Observation.Attempt != 1 ||
+				item.Observation.CompletedAt.IsZero() || item.Observation.Status != domain.ObservationResultObserved ||
 				len(item.Observation.Findings) != 1 || !item.Observation.Findings[0].Found ||
 				item.Observation.Findings[0].State["active_state"] != "active" ||
-				item.ContentDigest == "" {
+				item.ContentDigest == "" || item.CollectedAt != item.Observation.CompletedAt ||
+				domain.ItemNodeID(item) != testNodeID {
 				t.Fatalf("observation evidence item = %+v", item)
 			}
 			foundObservation = true
@@ -189,6 +199,13 @@ func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
 	}
 	if !foundObservation {
 		t.Fatalf("evidence snapshot does not contain the stored observation: %+v", snapshot.Items)
+	}
+	if _, err := evidenceService.Verify(ctx, steppedUpOperator(h.clock.Now()), snapshot.ID); err != nil {
+		t.Fatalf("verify observation evidence snapshot: %v", err)
+	}
+	if _, err := h.store.Database().Writer().ExecContext(ctx,
+		`UPDATE unknown_observations SET status = 'expired' WHERE id = ?`, request.ID); err == nil {
+		t.Fatal("terminal observation row was updated")
 	}
 	reconciled, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
 		app.ReconciliationResolution{Outcome: domain.TaskOutcomeSucceeded, Evidence: snapshot.ID,
@@ -252,5 +269,41 @@ func TestUnknownObservationExpiryBackoffBudgetAndLateResult(t *testing.T) {
 	observations, err = h.store.Tasks().ListUnknownObservations(ctx, task.ID)
 	if err != nil || len(observations) != domain.MaxRemoteUnknownObservations {
 		t.Fatalf("remote budget exceeded: %+v err=%v", observations, err)
+	}
+}
+
+func TestObservationRemoteBudgetSurvivesLocalCheckExhaustion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	task, _ := insertObservationPlan(t, h, contract.RiskLevelHigh)
+	for attempt := 0; attempt < domain.MaxAutomaticUnknownChecks; attempt++ {
+		if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records, err := h.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil || len(records) != domain.MaxAutomaticUnknownChecks {
+		t.Fatalf("local checks = %d err=%v", len(records), err)
+	}
+	observations, err := h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != 1 {
+		t.Fatalf("first remote observation = %+v err=%v", observations, err)
+	}
+	agent := resolvedAgentActor(t, h)
+	if claimed, err := h.engine.ClaimUnknownObservations(ctx, agent, testAgentID); err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	h.clock.Advance(domain.ObservationValidityWindow + 1e9)
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(domain.ObservationRetryBackoff)
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	observations, err = h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != domain.MaxRemoteUnknownObservations {
+		t.Fatalf("remote observations after local budget exhausted = %+v err=%v", observations, err)
 	}
 }

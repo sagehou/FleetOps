@@ -214,6 +214,8 @@ func ItemNodeID(item EvidenceItem) NodeID {
 		return item.ConfigDrift.NodeID
 	case item.LogFragment != nil:
 		return item.LogFragment.NodeID
+	case item.Observation != nil:
+		return item.Observation.NodeID
 	default:
 		return ""
 	}
@@ -642,9 +644,13 @@ func (r NodeStatusEvidenceReference) Validate() error {
 // need a new kind while preserving the observed source time and structured fields.
 type ObservationEvidenceReference struct {
 	ObservationID string
+	NodeID        NodeID
+	Attempt       int
 	Validator     string
 	Status        string
 	ObservedAt    Timestamp
+	CompletedAt   Timestamp
+	ErrorCode     string
 	Findings      []ObservationFinding
 }
 
@@ -653,8 +659,17 @@ func (r ObservationEvidenceReference) Validate() error {
 	if strings.TrimSpace(r.ObservationID) == "" || len(r.ObservationID) > 128 {
 		return errors.New("observation evidence requires a bounded observation id")
 	}
+	if r.NodeID == "" || r.Attempt < 1 {
+		return errors.New("observation evidence requires a node and attempt")
+	}
 	if !KnownObservationValidator(r.Validator) {
 		return fmt.Errorf("undeclared observation validator %q", r.Validator)
+	}
+	if r.CompletedAt.IsZero() {
+		return errors.New("observation evidence requires a completion instant")
+	}
+	if len(r.ErrorCode) > 64 {
+		return errors.New("observation evidence error code is too long")
 	}
 	switch r.Status {
 	case ObservationResultObserved, ObservationResultUnavailable, ObservationResultFailed:
@@ -1385,12 +1400,20 @@ func writeItemReference(b *strings.Builder, item EvidenceItem) {
 func writeObservationReference(b *strings.Builder, observation *ObservationEvidenceReference) {
 	b.WriteString(`{"observation_id":`)
 	writeJSONString(b, observation.ObservationID)
+	b.WriteString(`,"node_id":`)
+	writeJSONString(b, observation.NodeID)
+	b.WriteString(`,"attempt":`)
+	b.WriteString(strconv.Itoa(observation.Attempt))
 	b.WriteString(`,"validator":`)
 	writeJSONString(b, observation.Validator)
 	b.WriteString(`,"status":`)
 	writeJSONString(b, observation.Status)
 	b.WriteString(`,"observed_at":`)
 	writeJSONString(b, formatCanonicalInstant(observation.ObservedAt))
+	b.WriteString(`,"completed_at":`)
+	writeJSONString(b, formatCanonicalInstant(observation.CompletedAt))
+	b.WriteString(`,"error_code":`)
+	writeJSONString(b, observation.ErrorCode)
 	b.WriteString(`,"findings":[`)
 	findings := append([]ObservationFinding(nil), observation.Findings...)
 	sort.Slice(findings, func(left, right int) bool {
@@ -1615,6 +1638,8 @@ func referenceKey(item EvidenceItem) string {
 		return "seq:" + formatCanonicalInstant(item.CollectedAt)
 	case item.LogFragment != nil:
 		return item.LogFragment.Source + "/" + item.LogFragment.Target
+	case item.Observation != nil:
+		return "observation/" + item.Observation.ObservationID
 	default:
 		return ""
 	}
