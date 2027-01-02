@@ -2402,6 +2402,70 @@ type ProtocolRevisions struct {
 	MCPTransports []string `json:"mcp_transports,omitempty"`
 }
 
+// ReconciliationDecision is the generated Go form of the `ReconciliationDecision` enum.
+// Stored manual or automatic reconciliation decision.
+type ReconciliationDecision string
+
+// Allowed values for the generated enum.
+const (
+	ReconciliationDecisionConfirmedApplied    ReconciliationDecision = "confirmed_applied"
+	ReconciliationDecisionConfirmedNotApplied ReconciliationDecision = "confirmed_not_applied"
+	ReconciliationDecisionPartiallyApplied    ReconciliationDecision = "partially_applied"
+	ReconciliationDecisionCancelled           ReconciliationDecision = "cancelled"
+	ReconciliationDecisionUnresolved          ReconciliationDecision = "unresolved"
+)
+
+// ReconciliationList is the generated Go form of the `ReconciliationList` schema.
+// Append-only reconciliation history for one task.
+type ReconciliationList struct {
+	Items []ReconciliationRecord `json:"items"`
+}
+
+// ReconciliationOutcome is the generated Go form of the `ReconciliationOutcome` enum.
+// Operator-confirmed outcome submitted for an Unknown task.
+type ReconciliationOutcome string
+
+// Allowed values for the generated enum.
+const (
+	ReconciliationOutcomeSucceeded          ReconciliationOutcome = "succeeded"
+	ReconciliationOutcomeFailed             ReconciliationOutcome = "failed"
+	ReconciliationOutcomePartiallySucceeded ReconciliationOutcome = "partially_succeeded"
+	ReconciliationOutcomeCancelled          ReconciliationOutcome = "cancelled"
+	ReconciliationOutcomeUnknown            ReconciliationOutcome = "unknown"
+)
+
+// ReconciliationRecord is the generated Go form of the `ReconciliationRecord` schema.
+// One append-only automatic or manual Unknown reconciliation ledger row.
+type ReconciliationRecord struct {
+	ID                 string                 `json:"id"`
+	TaskID             TaskID                 `json:"task_id"`
+	Sequence           int64                  `json:"sequence"`
+	Kind               string                 `json:"kind"`
+	Decision           ReconciliationDecision `json:"decision"`
+	FromStatus         TaskStatus             `json:"from_status"`
+	ToStatus           TaskStatus             `json:"to_status"`
+	Attempt            int64                  `json:"attempt"`
+	EvidenceSnapshotID string                 `json:"evidence_snapshot_id"`
+	Reason             string                 `json:"reason"`
+	ActorKind          PrincipalKind          `json:"actor_kind"`
+	ActorID            string                 `json:"actor_id"`
+	ActorRole          *string                `json:"actor_role,omitempty"`
+	StepUpMethod       *StepUpMethod          `json:"step_up_method,omitempty"`
+	StepUpAt           *Timestamp             `json:"step_up_at,omitempty"`
+	Correction         bool                   `json:"correction"`
+	Supersedes         *string                `json:"supersedes,omitempty"`
+	CreatedAt          Timestamp              `json:"created_at"`
+}
+
+// ReconciliationRequest is the generated Go form of the `ReconciliationRequest` schema.
+// Manual resolution of an Unknown task outcome, backed by a frozen evidence snapshot.
+type ReconciliationRequest struct {
+	Outcome            ReconciliationOutcome `json:"outcome"`
+	EvidenceSnapshotID string                `json:"evidence_snapshot_id"`
+	Note               string                `json:"note"`
+	StepUpMethod       StepUpMethod          `json:"step_up_method"`
+}
+
 // RecoveryCodesResult is the generated Go form of the `RecoveryCodesResult` schema.
 // One-time recovery codes. Plaintext is returned only here; persistence keeps only hashes.
 // Generating a new set invalidates every previous code.

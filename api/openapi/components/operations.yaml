@@ -1035,3 +1035,96 @@ schemas:
         type: string
         format: uuid
         description: Signed checkpoint covering this event, when one exists.
+
+  ReconciliationDecision:
+    type: string
+    description: Stored manual or automatic reconciliation decision.
+    enum: [confirmed_applied, confirmed_not_applied, partially_applied, cancelled, unresolved]
+
+  ReconciliationOutcome:
+    type: string
+    description: Operator-confirmed outcome submitted for an Unknown task.
+    enum: [succeeded, failed, partially_succeeded, cancelled, unknown]
+
+  ReconciliationRecord:
+    type: object
+    description: One append-only automatic or manual Unknown reconciliation ledger row.
+    required: [id, task_id, sequence, kind, decision, from_status, to_status, attempt, evidence_snapshot_id, reason, actor_kind, actor_id, correction, created_at]
+    properties:
+      id:
+        type: string
+        format: uuid
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      sequence:
+        type: integer
+        minimum: 1
+      kind:
+        type: string
+        enum: [automatic, manual]
+      decision:
+        $ref: '#/schemas/ReconciliationDecision'
+      from_status:
+        $ref: '#/schemas/TaskStatus'
+      to_status:
+        $ref: '#/schemas/TaskStatus'
+      attempt:
+        type: integer
+        minimum: 0
+      evidence_snapshot_id:
+        type: string
+        maxLength: 128
+      reason:
+        type: string
+        minLength: 1
+        maxLength: 512
+      actor_kind:
+        $ref: './common.yaml#/schemas/PrincipalKind'
+      actor_id:
+        type: string
+        maxLength: 128
+      actor_role:
+        type: string
+        maxLength: 32
+      step_up_method:
+        $ref: '#/schemas/StepUpMethod'
+      step_up_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      correction:
+        type: boolean
+      supersedes:
+        type: string
+        maxLength: 36
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  ReconciliationList:
+    type: object
+    description: Append-only reconciliation history for one task.
+    required: [items]
+    additionalProperties: false
+    properties:
+      items:
+        type: array
+        maxItems: 200
+        items:
+          $ref: '#/schemas/ReconciliationRecord'
+
+  ReconciliationRequest:
+    type: object
+    description: Manual resolution of an Unknown task outcome, backed by a frozen evidence snapshot.
+    required: [outcome, evidence_snapshot_id, note, step_up_method]
+    additionalProperties: false
+    properties:
+      outcome:
+        $ref: '#/schemas/ReconciliationOutcome'
+      evidence_snapshot_id:
+        type: string
+        minLength: 1
+        maxLength: 128
+      note:
+        type: string
+        minLength: 1
+        maxLength: 512
+      step_up_method:
+        $ref: '#/schemas/StepUpMethod'

@@ -335,7 +335,10 @@ type TaskReconciliation struct {
 	Correction bool
 	// Supersedes is the id of the reconciliation row this correction corrects.
 	Supersedes string
-	CreatedAt  domain.Timestamp
+	// IdempotencyKey is the caller-supplied retry key for a manual decision; empty for
+	// automatic checks and historical rows.
+	IdempotencyKey string
+	CreatedAt      domain.Timestamp
 }
 
 // TaskAttempt is one stored claim record.

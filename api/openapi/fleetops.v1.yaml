@@ -3704,6 +3704,83 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/tasks/{taskId}/reconciliations:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/TaskId'
+    get:
+      operationId: listTaskReconciliations
+      tags: [operations]
+      summary: Read the reconciliation history for a task
+      description: |
+        Returns the append-only automatic and manual Unknown reconciliation ledger for one task.
+        Requires tasks.read, a human principal and current target scope on every request.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '200':
+          description: The reconciliation history.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/ReconciliationList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: reconcileTask
+      tags: [operations]
+      summary: Resolve an Unknown task outcome with evidence
+      description: |
+        Records a manual resolution backed by a frozen evidence snapshot and a fresh MFA
+        presentation from the current session. The operation requires tasks.operate, the
+        human role ceiling for the task risk and target scope; Critical tasks require Owner.
+        An Idempotency-Key is required and the same key with different content conflicts.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/ReconciliationRequest'
+      responses:
+        '200':
+          description: The task after the manual reconciliation decision.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Task'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/plans:
     post:
       operationId: createPlan

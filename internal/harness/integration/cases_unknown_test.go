@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -211,22 +212,49 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	checkReplay(contract.TaskStatusUnknown)
 	c.Step("automatic checks re-read frozen evidence, preserved Unknown and respected the durable budget after another restart")
 
-	manual := func(outcome domain.TaskOutcome, reason string) domain.Task {
+	manual := func(outcome domain.TaskOutcome, reason, key string) domain.Task {
 		clock.now = clock.now.Add(time.Second)
 		owner.StepUpAt = clock.now
-		task, err := engine.ReconcileUnknown(ctx, owner, taskID, app.ReconciliationResolution{
-			Outcome: outcome, Evidence: snapshot.ID, Note: reason,
+		result, err := engine.ReconcileUnknownIdempotent(ctx, owner, taskID, app.ReconciliationResolution{
+			Outcome: outcome, Evidence: snapshot.ID, Note: reason, IdempotencyKey: key,
 		})
 		c.NoError(err, "append an evidence-backed decision")
-		return task
+		c.Require(!result.Replayed, "first reconciliation was marked replayed")
+		return result.Value
 	}
-	pending := manual(domain.TaskOutcomeUnknown, "The control plane did not receive the result")
+	pending := manual(domain.TaskOutcomeUnknown, "The control plane did not receive the result", "reconcile-unresolved-1")
 	c.Require(pending.Status() == contract.TaskStatusUnknown && pending.FinishedAt == nil, "unresolved decision finished the task")
 	data, err := os.ReadFile(receipt)
 	c.NoError(err, "inspect the independent simulated host receipt")
 	c.Require(string(data) == taskID, "the synthetic host receipt does not match the task")
-	confirmed := manual(domain.TaskOutcomeSucceeded, "Reviewer matched the simulated host receipt to this task")
+	confirmed := manual(domain.TaskOutcomeSucceeded, "Reviewer matched the simulated host receipt to this task", "reconcile-confirmed-1")
 	c.Require(confirmed.Status() == contract.TaskStatusSucceeded && confirmed.FinishedAt != nil, "confirmation did not close the task")
+	// A retry with the same key and body replays the decision instead of appending a correction.
+	clock.now = clock.now.Add(time.Second)
+	owner.StepUpAt = clock.now
+	replayed, err := engine.ReconcileUnknownIdempotent(ctx, owner, taskID, app.ReconciliationResolution{
+		Outcome: domain.TaskOutcomeSucceeded, Evidence: snapshot.ID,
+		Note: "Reviewer matched the simulated host receipt to this task", IdempotencyKey: "reconcile-confirmed-1",
+	})
+	c.NoError(err, "replay the confirmed reconciliation")
+	c.Require(replayed.Replayed && replayed.Value.Status() == contract.TaskStatusSucceeded, "idempotent replay was not recognized")
+	_, err = engine.ReconcileUnknownIdempotent(ctx, owner, taskID, app.ReconciliationResolution{
+		Outcome: domain.TaskOutcomeFailed, Evidence: snapshot.ID,
+		Note: "different content", IdempotencyKey: "reconcile-confirmed-1",
+	})
+	var conflict *app.AuthError
+	c.Require(errors.As(err, &conflict) && conflict.Code == app.AuthCodeIdempotencyConflict,
+		"idempotency key reuse with different content = %v, want idempotency_conflict", err)
+	history, err := engine.ListReconciliations(ctx, owner, taskID)
+	c.NoError(err, "read reconciliation history")
+	c.Require(len(history) == domain.MaxAutomaticUnknownChecks+2 &&
+		history[len(history)-1].IdempotencyKey == "reconcile-confirmed-1",
+		"reconciliation history lost decisions or idempotency metadata")
+	agentActor := app.Actor{Principal: domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
+		Permissions: []domain.Permission{domain.PermissionTasksRead}, Scopes: []domain.ResourceScope{target}}
+	if _, err := engine.ListReconciliations(ctx, agentActor, taskID); err == nil {
+		c.Fail("Agent principal read human reconciliation history")
+	}
 	open()
 	checkReplay(contract.TaskStatusSucceeded)
 	records, err := store.Tasks().ListReconciliations(ctx, taskID)

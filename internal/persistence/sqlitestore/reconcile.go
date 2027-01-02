@@ -73,6 +73,9 @@ func (t *taskRepo) CreateReconciliation(ctx context.Context, record persistence.
 	if !contract.TaskLifecycleIsKnown(record.FromStatus) || !contract.TaskLifecycleIsKnown(record.ToStatus) {
 		return fmt.Errorf("%w: reconciliation names an undeclared task status", persistence.ErrInvalidRecord)
 	}
+	if len(record.IdempotencyKey) > 128 {
+		return fmt.Errorf("%w: reconciliation idempotency key is longer than 128 bytes", persistence.ErrInvalidRecord)
+	}
 	var stepUpMethod, stepUpAt any
 	if record.StepUpMethod != nil {
 		stepUpMethod = string(*record.StepUpMethod)
@@ -84,13 +87,13 @@ func (t *taskRepo) CreateReconciliation(ctx context.Context, record persistence.
 		_, err := tx.ExecContext(ctx, `INSERT INTO task_reconciliations
 			(id, task_id, sequence, kind, decision, from_status, to_status, attempt,
 			 evidence_snapshot_id, reason, actor_kind, actor_id, actor_role, step_up_method,
-			 step_up_at, correction, supersedes, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 step_up_at, correction, supersedes, idempotency_key, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			record.ID, record.TaskID, record.Sequence, record.Kind, string(record.Decision),
 			string(record.FromStatus), string(record.ToStatus), record.Attempt,
 			record.EvidenceSnapshotID, record.Reason, string(record.ActorKind), record.ActorID,
 			string(record.ActorRole), stepUpMethod, stepUpAt, boolToInt(record.Correction),
-			record.Supersedes, formatTime(record.CreatedAt))
+			record.Supersedes, record.IdempotencyKey, formatTime(record.CreatedAt))
 		return err
 	})
 }
@@ -111,7 +114,7 @@ func (t *taskRepo) ListReconciliations(ctx context.Context, taskID domain.TaskID
 	rows, err := t.r.read().QueryContext(ctx, `SELECT
 			id, task_id, sequence, kind, decision, from_status, to_status, attempt,
 			evidence_snapshot_id, reason, actor_kind, actor_id, actor_role, step_up_method,
-			step_up_at, correction, supersedes, created_at
+			step_up_at, correction, supersedes, idempotency_key, created_at
 		  FROM task_reconciliations
 		 WHERE task_id = ?
 		 ORDER BY sequence`, taskID)
@@ -136,7 +139,7 @@ func (t *taskRepo) ListReconciliations(ctx context.Context, taskID domain.TaskID
 		if err := rows.Scan(&record.ID, &record.TaskID, &record.Sequence, &record.Kind, &decision,
 			&fromStatus, &toStatus, &record.Attempt, &record.EvidenceSnapshotID, &record.Reason,
 			&actorKind, &record.ActorID, &actorRole, &stepUpMethod, &stepUpAt, &correction,
-			&record.Supersedes, &createdAt); err != nil {
+			&record.Supersedes, &record.IdempotencyKey, &createdAt); err != nil {
 			return nil, mapError(err)
 		}
 		record.Correction = correction == 1

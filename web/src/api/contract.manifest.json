@@ -475,6 +475,32 @@
       "extensible": false
     },
     {
+      "schema": "ReconciliationDecision",
+      "go_type": "ReconciliationDecision",
+      "ts_type": "ReconciliationDecision",
+      "values": [
+        "confirmed_applied",
+        "confirmed_not_applied",
+        "partially_applied",
+        "cancelled",
+        "unresolved"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ReconciliationOutcome",
+      "go_type": "ReconciliationOutcome",
+      "ts_type": "ReconciliationOutcome",
+      "values": [
+        "succeeded",
+        "failed",
+        "partially_succeeded",
+        "cancelled",
+        "unknown"
+      ],
+      "extensible": false
+    },
+    {
       "schema": "RedactionProfile",
       "go_type": "RedactionProfile",
       "ts_type": "RedactionProfile",
@@ -3038,6 +3064,19 @@
       ]
     },
     {
+      "operation_id": "listTaskReconciliations",
+      "method": "GET",
+      "path": "/api/v1/tasks/{taskId}/reconciliations",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listTasks",
       "method": "GET",
       "path": "/api/v1/tasks",
@@ -3090,6 +3129,21 @@
         "422",
         "429",
         "503"
+      ]
+    },
+    {
+      "operation_id": "reconcileTask",
+      "method": "POST",
+      "path": "/api/v1/tasks/{taskId}/reconciliations",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
       ]
     },
     {

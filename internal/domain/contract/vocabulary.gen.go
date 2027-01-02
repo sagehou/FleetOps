@@ -886,6 +886,52 @@ var PrincipalKindValues = []PrincipalKind{
 	"service",
 }
 
+// ReconciliationDecision is the generated form of the ReconciliationDecision schema.
+type ReconciliationDecision string
+
+// ReconciliationDecision values generated from the ReconciliationDecision schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	ReconciliationDecisionConfirmedApplied    ReconciliationDecision = "confirmed_applied"
+	ReconciliationDecisionConfirmedNotApplied ReconciliationDecision = "confirmed_not_applied"
+	ReconciliationDecisionPartiallyApplied    ReconciliationDecision = "partially_applied"
+	ReconciliationDecisionCancelled           ReconciliationDecision = "cancelled"
+	ReconciliationDecisionUnresolved          ReconciliationDecision = "unresolved"
+)
+
+// ReconciliationDecisionValues lists every legal ReconciliationDecision value once.
+var ReconciliationDecisionValues = []ReconciliationDecision{
+	"confirmed_applied",
+	"confirmed_not_applied",
+	"partially_applied",
+	"cancelled",
+	"unresolved",
+}
+
+// ReconciliationOutcome is the generated form of the ReconciliationOutcome schema.
+type ReconciliationOutcome string
+
+// ReconciliationOutcome values generated from the ReconciliationOutcome schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	ReconciliationOutcomeSucceeded          ReconciliationOutcome = "succeeded"
+	ReconciliationOutcomeFailed             ReconciliationOutcome = "failed"
+	ReconciliationOutcomePartiallySucceeded ReconciliationOutcome = "partially_succeeded"
+	ReconciliationOutcomeCancelled          ReconciliationOutcome = "cancelled"
+	ReconciliationOutcomeUnknown            ReconciliationOutcome = "unknown"
+)
+
+// ReconciliationOutcomeValues lists every legal ReconciliationOutcome value once.
+var ReconciliationOutcomeValues = []ReconciliationOutcome{
+	"succeeded",
+	"failed",
+	"partially_succeeded",
+	"cancelled",
+	"unknown",
+}
+
 // RedactionProfile is the generated form of the RedactionProfile schema.
 type RedactionProfile string
 
@@ -2999,6 +3045,28 @@ func ParsePrincipalKind(raw string) (PrincipalKind, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown PrincipalKind value %q", raw)
+}
+
+// ParseReconciliationDecision validates untrusted input against the declared ReconciliationDecision values.
+func ParseReconciliationDecision(raw string) (ReconciliationDecision, error) {
+	value := ReconciliationDecision(strings.TrimSpace(raw))
+	for _, candidate := range ReconciliationDecisionValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown ReconciliationDecision value %q", raw)
+}
+
+// ParseReconciliationOutcome validates untrusted input against the declared ReconciliationOutcome values.
+func ParseReconciliationOutcome(raw string) (ReconciliationOutcome, error) {
+	value := ReconciliationOutcome(strings.TrimSpace(raw))
+	for _, candidate := range ReconciliationOutcomeValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown ReconciliationOutcome value %q", raw)
 }
 
 // ParseRedactionProfile validates untrusted input against the declared RedactionProfile values.

@@ -116,3 +116,26 @@ func IsKnownReconciliationDecision(decision ReconciliationDecision) bool {
 		return false
 	}
 }
+
+// ReconciliationRecord is the domain view of one append-only reconciliation ledger row.
+type ReconciliationRecord struct {
+	ID                 string
+	TaskID             TaskID
+	Sequence           int64
+	Kind               string
+	Decision           ReconciliationDecision
+	FromStatus         TaskStatus
+	ToStatus           TaskStatus
+	Attempt            int
+	EvidenceSnapshotID string
+	Reason             string
+	ActorKind          PrincipalKind
+	ActorID            string
+	ActorRole          Role
+	StepUpMethod       *StepUpMethod
+	StepUpAt           *Timestamp
+	Correction         bool
+	Supersedes         string
+	IdempotencyKey     string
+	CreatedAt          Timestamp
+}

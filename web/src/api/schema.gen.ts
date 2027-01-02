@@ -2544,6 +2544,57 @@ export interface ProtocolRevisions {
 }
 
 /**
+ * Stored manual or automatic reconciliation decision.
+ */
+export type ReconciliationDecision = "confirmed_applied" | "confirmed_not_applied" | "partially_applied" | "cancelled" | "unresolved";
+
+/**
+ * Append-only reconciliation history for one task.
+ */
+export interface ReconciliationList {
+  items: ReconciliationRecord[];
+}
+
+/**
+ * Operator-confirmed outcome submitted for an Unknown task.
+ */
+export type ReconciliationOutcome = "succeeded" | "failed" | "partially_succeeded" | "cancelled" | "unknown";
+
+/**
+ * One append-only automatic or manual Unknown reconciliation ledger row.
+ */
+export interface ReconciliationRecord {
+  id: string;
+  task_id: TaskId;
+  sequence: number;
+  kind: "automatic" | "manual";
+  decision: ReconciliationDecision;
+  from_status: TaskStatus;
+  to_status: TaskStatus;
+  attempt: number;
+  evidence_snapshot_id: string;
+  reason: string;
+  actor_kind: PrincipalKind;
+  actor_id: string;
+  actor_role?: string | undefined;
+  step_up_method?: StepUpMethod | undefined;
+  step_up_at?: Timestamp | undefined;
+  correction: boolean;
+  supersedes?: string | undefined;
+  created_at: Timestamp;
+}
+
+/**
+ * Manual resolution of an Unknown task outcome, backed by a frozen evidence snapshot.
+ */
+export interface ReconciliationRequest {
+  outcome: ReconciliationOutcome;
+  evidence_snapshot_id: string;
+  note: string;
+  step_up_method: StepUpMethod;
+}
+
+/**
  * One-time recovery codes. Plaintext is returned only here; persistence keeps only hashes.
  * Generating a new set invalidates every previous code.
  */
@@ -3868,10 +3919,12 @@ export type ApiOperationId =
   | "listOidcProviders"
   | "listSkills"
   | "listSubscriptionLeases"
+  | "listTaskReconciliations"
   | "listTasks"
   | "listUsers"
   | "logoutAuthSession"
   | "queryNodeLogs"
+  | "reconcileTask"
   | "regenerateRecoveryCodes"
   | "replaceAgentGrants"
   | "replaceUserScopes"
@@ -3997,10 +4050,12 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "listSkills", method: "GET", path: "/api/v1/skills", tag: "skills", deprecated: false },
   { operationId: "listSubscriptionLeases", method: "GET", path: "/api/v1/mcp/subscription-leases", tag: "mcp", deprecated: false },
+  { operationId: "listTaskReconciliations", method: "GET", path: "/api/v1/tasks/{taskId}/reconciliations", tag: "operations", deprecated: false },
   { operationId: "listTasks", method: "GET", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "listUsers", method: "GET", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "logoutAuthSession", method: "POST", path: "/api/v1/auth/logout", tag: "auth", deprecated: false },
   { operationId: "queryNodeLogs", method: "POST", path: "/api/v1/nodes/{nodeId}/logs/query", tag: "logs", deprecated: false },
+  { operationId: "reconcileTask", method: "POST", path: "/api/v1/tasks/{taskId}/reconciliations", tag: "operations", deprecated: false },
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "replaceAgentGrants", method: "PATCH", path: "/api/v1/agents/{agentId}/grants", tag: "agents", deprecated: false },
   { operationId: "replaceUserScopes", method: "PATCH", path: "/api/v1/users/{userId}/scopes", tag: "users", deprecated: false },

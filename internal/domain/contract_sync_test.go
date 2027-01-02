@@ -185,8 +185,10 @@ func TestEnumUnionsMatchContract(t *testing.T) {
 		"McpTransport":            toStrings(contract.MCPTransportValues),
 		"McpRequestRejectionCode": toStrings(contract.MCPRequestRejectionCodeValues),
 		// Issue #37 MCP Agent credential vocabularies.
-		"AgentCredentialKind":   toStrings(contract.AgentCredentialKindValues),
-		"AgentCredentialStatus": toStrings(contract.AgentCredentialStatusValues),
+		"AgentCredentialKind":    toStrings(contract.AgentCredentialKindValues),
+		"AgentCredentialStatus":  toStrings(contract.AgentCredentialStatusValues),
+		"ReconciliationDecision": toStrings(contract.ReconciliationDecisionValues),
+		"ReconciliationOutcome":  toStrings(contract.ReconciliationOutcomeValues),
 	}
 
 	manifestBySchema := make(map[string]manifestEnum, len(manifest.Enums))

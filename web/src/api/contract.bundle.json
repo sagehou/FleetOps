@@ -5884,6 +5884,124 @@
         }
       }
     },
+    "/api/v1/tasks/{taskId}/reconciliations": {
+      "parameters": [
+        {
+          "name": "taskId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/TaskId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listTaskReconciliations",
+        "tags": [
+          "operations"
+        ],
+        "summary": "Read the reconciliation history for a task",
+        "description": "Returns the append-only automatic and manual Unknown reconciliation ledger for one task.\nRequires tasks.read, a human principal and current target scope on every request.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reconciliation history.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciliationList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "reconcileTask",
+        "tags": [
+          "operations"
+        ],
+        "summary": "Resolve an Unknown task outcome with evidence",
+        "description": "Records a manual resolution backed by a frozen evidence snapshot and a fresh MFA\npresentation from the current session. The operation requires tasks.operate, the\nhuman role ceiling for the task risk and target scope; Critical tasks require Owner.\nAn Idempotency-Key is required and the same key with different content conflicts.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconciliationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The task after the manual reconciliation decision.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "Idempotency-Replayed": {
+                "$ref": "#/components/headers/IdempotencyReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/plans": {
       "post": {
         "operationId": "createPlan",
@@ -14431,6 +14549,172 @@
           }
         }
       },
+      "ReconciliationDecision": {
+        "type": "string",
+        "description": "Stored manual or automatic reconciliation decision.",
+        "enum": [
+          "confirmed_applied",
+          "confirmed_not_applied",
+          "partially_applied",
+          "cancelled",
+          "unresolved"
+        ]
+      },
+      "StepUpMethod": {
+        "type": "string",
+        "description": "Fresh MFA method used for approval or emergency override.",
+        "enum": [
+          "webauthn",
+          "totp",
+          "recovery_code"
+        ]
+      },
+      "ReconciliationRecord": {
+        "type": "object",
+        "description": "One append-only automatic or manual Unknown reconciliation ledger row.",
+        "required": [
+          "id",
+          "task_id",
+          "sequence",
+          "kind",
+          "decision",
+          "from_status",
+          "to_status",
+          "attempt",
+          "evidence_snapshot_id",
+          "reason",
+          "actor_kind",
+          "actor_id",
+          "correction",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "automatic",
+              "manual"
+            ]
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ReconciliationDecision"
+          },
+          "from_status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "to_status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evidence_snapshot_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "actor_kind": {
+            "$ref": "#/components/schemas/PrincipalKind"
+          },
+          "actor_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "actor_role": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "step_up_method": {
+            "$ref": "#/components/schemas/StepUpMethod"
+          },
+          "step_up_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "correction": {
+            "type": "boolean"
+          },
+          "supersedes": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "ReconciliationList": {
+        "type": "object",
+        "description": "Append-only reconciliation history for one task.",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ReconciliationRecord"
+            }
+          }
+        }
+      },
+      "ReconciliationOutcome": {
+        "type": "string",
+        "description": "Operator-confirmed outcome submitted for an Unknown task.",
+        "enum": [
+          "succeeded",
+          "failed",
+          "partially_succeeded",
+          "cancelled",
+          "unknown"
+        ]
+      },
+      "ReconciliationRequest": {
+        "type": "object",
+        "description": "Manual resolution of an Unknown task outcome, backed by a frozen evidence snapshot.",
+        "required": [
+          "outcome",
+          "evidence_snapshot_id",
+          "note",
+          "step_up_method"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/ReconciliationOutcome"
+          },
+          "evidence_snapshot_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "step_up_method": {
+            "$ref": "#/components/schemas/StepUpMethod"
+          }
+        }
+      },
       "PlanStatus": {
         "type": "string",
         "description": "Immutable plan lifecycle. A plan is created by Dry Run, bound by fingerprint, and\nexecutes at most once. Material changes invalidate the approval instead of mutating\nthe plan; a new plan must be produced.\n",
@@ -14705,15 +14989,6 @@
             "description": "Set once the plan is bound to its single execution task."
           }
         }
-      },
-      "StepUpMethod": {
-        "type": "string",
-        "description": "Fresh MFA method used for approval or emergency override.",
-        "enum": [
-          "webauthn",
-          "totp",
-          "recovery_code"
-        ]
       },
       "ApprovalDecision": {
         "type": "object",

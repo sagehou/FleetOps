@@ -305,6 +305,8 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/tasks", s.authenticated(s.handleListTasks))
 		s.mux.HandleFunc("GET /api/v1/tasks/{taskId}", s.authenticated(s.handleGetTask))
 		s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/cancel", s.mutating(s.handleCancelTask))
+		s.mux.HandleFunc("GET /api/v1/tasks/{taskId}/reconciliations", s.authenticated(s.handleListTaskReconciliations))
+		s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/reconciliations", s.mutating(s.handleReconcileTask))
 	}
 	if s.cfg.Plans != nil {
 		s.mux.HandleFunc("POST /api/v1/tasks", s.mutating(s.handleSubmitTask))

@@ -286,3 +286,11 @@ func (d *failingDenials) RecordDenial(_ context.Context, _ app.Actor, _ []domain
 	d.reasons = append(d.reasons, reason)
 	return nil
 }
+
+func (f *fakeTaskService) ReconcileUnknownIdempotent(context.Context, app.Actor, domain.TaskID, app.ReconciliationResolution) (app.IdempotentResult[domain.Task], error) {
+	return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied, "reconciliation is not exposed over MCP")
+}
+
+func (f *fakeTaskService) ListReconciliations(context.Context, app.Actor, domain.TaskID) ([]domain.ReconciliationRecord, error) {
+	return nil, app.NewAuthError(app.AuthCodePermissionDenied, "reconciliation history is not exposed over MCP")
+}

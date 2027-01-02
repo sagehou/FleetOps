@@ -373,6 +373,32 @@ of it, and it is a decision, never an inferred retry:
   effect. The same facts go into the audit chain as `task.reconciled` (or a denied record for a
   refused attempt).
 
+
+### Manual reconciliation API (#162 W04c slice)
+
+`GET /api/v1/tasks/{taskId}/reconciliations` returns the append-only reconciliation ledger after
+human `tasks.read` authorization and current target-scope checks. `POST
+/api/v1/tasks/{taskId}/reconciliations` records one manual decision with the next contract:
+
+- requires `tasks.operate`, a human principal, current target scope and the existing role ceiling
+  (Admin for Low/Medium/High, Owner for Critical);
+- requires fresh MFA evidence matching the request's `step_up_method` and the session's verified
+  method (TOTP or recovery code); no header or factor refresh is accepted as a substitute;
+- requires a frozen evidence snapshot of the same task, fingerprint, target scope, attempt and
+  Unknown state; `confirmed_applied`, `confirmed_not_applied`, `partially_applied`, `cancelled`
+  and `unresolved` map to the declared four `reconciled_*` edges plus `unresolved`;
+- requires `Idempotency-Key` (8–128 characters). Migration 0044 adds the per-task unique
+  `idempotency_key` column; replaying the same key and content returns the stored task with
+  `Idempotency-Replayed: true` without appending another ledger row, while different content
+  returns `409 idempotency_conflict`;
+- concurrency is protected by the existing task-state/attempt checks and ledger constraints; a
+  correction after a confirmed decision appends a new row and never rewrites the original;
+- Agent, MCP and service credentials are refused; no CLI or MCP surface is expanded until their
+  identity contracts confirm it.
+
+Remote read-only field observation (W04b) and evidence-window correction semantics remain open
+under #162.
+
 ## Execution precheck
 
 A duplicate submission is answered first, so a retry returns the original task. A *new* binding first
