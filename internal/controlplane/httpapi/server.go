@@ -323,6 +323,8 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/progress", s.agentAudited(s.handleAgentTaskProgress))
 		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/steps/{stepId}/confirm", s.agentAudited(s.handleAgentTaskStepConfirmation))
 		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/result", s.agentAudited(s.handleAgentTaskResult))
+		s.mux.HandleFunc("POST /api/v1/agent/observations/claim", s.agentAudited(s.handleAgentObservationClaim))
+		s.mux.HandleFunc("POST /api/v1/agent/observations/{observationId}/result", s.agentAudited(s.handleAgentObservationResult))
 	}
 	if s.cfg.MCP != nil {
 		// The MCP endpoint authenticates every request itself (browser session or signed

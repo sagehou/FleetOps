@@ -133,6 +133,16 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		})
 	}
+	if runtime.observationLoop != nil && runtime.observationLoop.Enabled() {
+		specs = append(specs, scheduler.Spec{
+			Name:       config.LoopObservation,
+			Job:        runtime.observationLoop.RunOnce,
+			RunOnStart: true,
+			Cadence: func(config.Revision) time.Duration {
+				return config.DefaultObservationInterval
+			},
+		})
+	}
 	if runtime.rotation != nil && runtime.rotation.Client != nil {
 		// The first tick resumes a rotation that was prepared before a restart. The loop is
 		// scheduled only when a rotation client exists, so an unenrolled Agent has no key work.

@@ -1,0 +1,256 @@
+package tasks_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/resourceid"
+)
+
+func insertObservationPlan(t *testing.T, h *harness, risk domain.RiskLevel) (domain.Task, domain.ResourceID) {
+	t.Helper()
+	ctx := context.Background()
+	unitID := resourceid.Unit(testNodeID, "nginx.service")
+	targets := []domain.ResourceScope{
+		{Type: contract.ScopeTypeNode, ID: testNodeID},
+		{Type: contract.ScopeTypeResource, ID: unitID},
+	}
+	targetsJSON := `[{"scope_type":"node","scope_id":"` + testNodeID + `"},{"scope_type":"resource","scope_id":"` + unitID + `"}]`
+	steps := `[{"step_id":"restart","operation":"` + domain.OperationSystemdRestart + `","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	plan := &domain.Plan{
+		TaskType: domain.OperationSystemdRestart, Risk: risk, Targets: targets,
+		RequiresApproval: true, Impact: domain.ImpactSnapshot{},
+	}
+	plan.Steps = []domain.PlanStep{{
+		StepID: "restart", Operation: domain.OperationSystemdRestart, DependsOn: []string{},
+		FailurePolicy: contract.TaskStepFailurePolicyStopDependents, ParametersHash: "sha256:params",
+	}}
+	plan.TargetKey = domain.PlanTargetsDigest(targets)
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provenance := `{"source":"empty","graph_version":"` + domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}) + `"}`
+	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	window, err := domain.ApprovalWindow(risk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := testNow.Add(window.Duration()).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	approvalID := "ab" + testPlanID[2:8] + "-cccc-4ccc-8ccc-" + testPlanID[24:]
+	if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance, approval_id)
+		VALUES (?, 'systemd.unit.restart', ?, 'approved', ?, ?, ?, '{}', 1, 0, 'user', ?, ?, ?, ?, ?, ?)`,
+		testPlanID, string(risk), fingerprint, targetsJSON, steps, testUserID, instant, expires,
+		plan.TargetKey, provenance, approvalID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO approvals
+		(id, plan_id, plan_fingerprint, risk, status, requested_by_kind, requested_by_id,
+		 requested_at, expires_at, decided_by_kind, decided_by_id, decided_at,
+		 decision_reason, step_up_method, step_up_at, self_approved, emergency_override,
+		 created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'granted', 'user', ?, ?, ?, 'user', ?, ?, 'fixture', 'totp', ?, 0, 'null', ?, ?)`,
+		approvalID, testPlanID, fingerprint, string(risk), testUserID, instant, expires,
+		testUserID, instant, instant, instant, instant); err != nil {
+		t.Fatal(err)
+	}
+	nodeDomainID := domain.NodeID(testNodeID)
+	report := domain.InventoryReport{
+		BatchID: "observation-inventory", NodeID: testNodeID, AgentID: testAgentID,
+		CollectedAt: h.clock.Now(), Platform: domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources: []domain.Resource{
+			{ID: testNodeID, Kind: contract.ResourceKindNode, NodeID: &nodeDomainID,
+				DisplayName: "test-node", Visibility: contract.ResourceVisibilityActive,
+				Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: h.clock.Now()}},
+			{ID: unitID, Kind: contract.ResourceKindSystemdUnit, NodeID: &nodeDomainID,
+				DisplayName: "nginx.service", Visibility: contract.ResourceVisibilityActive,
+				Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: h.clock.Now()}},
+		},
+	}
+	if _, err := h.store.Telemetry().ApplyInventoryReport(ctx, report, h.clock.Now(), domain.RelationshipPolicy{}); err != nil {
+		t.Fatalf("seed observation inventory: %v", err)
+	}
+	task := h.submitUnknown(t, testPlanID)
+	return task, unitID
+}
+
+func TestUnknownObservationRequestClaimReportAndDuplicate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	task, unitID := insertObservationPlan(t, h, contract.RiskLevelHigh)
+	before := h.clock.Now()
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	observations, err := h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != 1 {
+		t.Fatalf("observations = %+v err=%v", observations, err)
+	}
+	request := observations[0]
+	if request.Status != domain.ObservationStatusPending || request.Validator != domain.ObservationValidatorSystemdUnit ||
+		request.Attempt != 1 || request.AgentID != testAgentID || request.NodeID != testNodeID ||
+		request.PlanFingerprint != task.PlanFingerprint || len(request.TargetResourceIDs) != 1 ||
+		request.TargetResourceIDs[0] != unitID || !request.ValidUntil.After(request.RequestedAt) {
+		t.Fatalf("request = %+v", request)
+	}
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	observations, err = h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != 1 {
+		t.Fatalf("a pending observation must not be duplicated: %+v err=%v", observations, err)
+	}
+	agent := resolvedAgentActor(t, h)
+	claimed, err := h.engine.ClaimUnknownObservations(ctx, agent, testAgentID)
+	if err != nil || len(claimed) != 1 || claimed[0].Status != domain.ObservationStatusDispatched {
+		t.Fatalf("claimed = %+v err=%v", claimed, err)
+	}
+	claimedAgain, err := h.engine.ClaimUnknownObservations(ctx, agent, testAgentID)
+	if err != nil || len(claimedAgain) != 0 {
+		t.Fatalf("second claim = %+v err=%v", claimedAgain, err)
+	}
+	now := h.clock.Now()
+	result := app.ObservationResult{
+		RequestID: request.ID, TaskID: task.ID, Attempt: 1, PlanFingerprint: task.PlanFingerprint,
+		NodeID: testNodeID, AgentID: testAgentID, Status: domain.ObservationResultObserved,
+		ObservedAt: now,
+		Findings: []domain.ObservationFinding{{
+			TargetResourceID: unitID, Kind: "systemd_unit", Found: true,
+			State:      map[string]string{"active_state": "active", "unit_file_state": "enabled"},
+			ObservedAt: now,
+		}},
+	}
+	invalid := result
+	invalid.Findings = append([]domain.ObservationFinding(nil), result.Findings...)
+	invalid.Findings[0].TargetResourceID = "00000000-0000-4000-8000-000000000000"
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, invalid); !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("out-of-target finding = %v, want validation_failed", err)
+	}
+	wrongBinding := result
+	wrongBinding.Attempt = 2
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, wrongBinding); !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("wrong attempt binding = %v, want validation_failed", err)
+	}
+	wrongNode := result
+	wrongNode.NodeID = "99999999-9999-4999-8999-999999999999"
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, wrongNode); !isAuthCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("cross-node result = %v, want permission_denied", err)
+	}
+	ack, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, result)
+	if err != nil || !ack.Accepted || ack.Duplicate || ack.Status != domain.ObservationStatusCompleted {
+		t.Fatalf("report = %+v err=%v", ack, err)
+	}
+	duplicate, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, result)
+	if err != nil || !duplicate.Accepted || !duplicate.Duplicate || duplicate.Status != domain.ObservationStatusCompleted {
+		t.Fatalf("duplicate report = %+v err=%v", duplicate, err)
+	}
+	changed := result
+	changed.Findings[0].State = map[string]string{"active_state": "inactive"}
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, changed); !isAuthCode(err, app.AuthCodeConflict) {
+		t.Fatalf("changed duplicate = %v, want conflict", err)
+	}
+	stored, err := h.engine.GetTask(ctx, operator(), task.ID)
+	if err != nil || stored.Status() != contract.TaskStatusUnknown {
+		t.Fatalf("observation changed the task: %+v err=%v", stored, err)
+	}
+	other := resolvedAgentActor(t, h)
+	other.Principal.ID = "99999999-9999-4999-8999-999999999999"
+	if _, err := h.engine.ClaimUnknownObservations(ctx, other, other.Principal.ID); err == nil {
+		t.Fatal("wrong Agent claimed observations")
+	}
+	evidenceService := newEvidenceService(t, h)
+	snapshot, err := evidenceService.Collect(ctx, steppedUpOperator(h.clock.Now()), app.EvidenceCollectRequest{
+		TaskID: task.ID, Scope: []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
+		CutoffAt: h.clock.Now(),
+	})
+	if err != nil {
+		t.Fatalf("collect evidence with observation: %v", err)
+	}
+	foundObservation := false
+	for _, item := range snapshot.Items {
+		if item.Kind == domain.EvidenceKindResourceSnapshot && item.Observation != nil {
+			if item.Observation.ObservationID != request.ID || item.SourceID != request.ID ||
+				item.Observation.Status != domain.ObservationResultObserved ||
+				len(item.Observation.Findings) != 1 || !item.Observation.Findings[0].Found ||
+				item.Observation.Findings[0].State["active_state"] != "active" ||
+				item.ContentDigest == "" {
+				t.Fatalf("observation evidence item = %+v", item)
+			}
+			foundObservation = true
+		}
+	}
+	if !foundObservation {
+		t.Fatalf("evidence snapshot does not contain the stored observation: %+v", snapshot.Items)
+	}
+	reconciled, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{Outcome: domain.TaskOutcomeSucceeded, Evidence: snapshot.ID,
+			Note: "the read-only field observation confirmed the unit is active"})
+	if err != nil || reconciled.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("reconcile from observation evidence = %+v err=%v", reconciled, err)
+	}
+}
+
+func TestUnknownObservationExpiryBackoffBudgetAndLateResult(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	task, unitID := insertObservationPlan(t, h, contract.RiskLevelHigh)
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	agent := resolvedAgentActor(t, h)
+	claimed, err := h.engine.ClaimUnknownObservations(ctx, agent, testAgentID)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	request := claimed[0]
+	h.clock.Advance(domain.ObservationValidityWindow + 1e9)
+	late := app.ObservationResult{
+		RequestID: request.ID, TaskID: task.ID, Attempt: 1, PlanFingerprint: task.PlanFingerprint,
+		NodeID: testNodeID, AgentID: testAgentID, Status: domain.ObservationResultObserved,
+		ObservedAt: h.clock.Now(),
+		Findings: []domain.ObservationFinding{{
+			TargetResourceID: unitID, Kind: "systemd_unit", Found: true,
+			State: map[string]string{"active_state": "active"}, ObservedAt: h.clock.Now(),
+		}},
+	}
+	if _, err := h.engine.ReportUnknownObservation(ctx, agent, request.ID, late); !isAuthCode(err, app.AuthCodeStateTransitionRejected) {
+		t.Fatalf("late result = %v, want state_transition_rejected", err)
+	}
+	expired, err := h.store.Tasks().GetUnknownObservation(ctx, request.ID)
+	if err != nil || expired.Status != domain.ObservationStatusExpired {
+		t.Fatalf("expired observation = %+v err=%v", expired, err)
+	}
+	// The automatic sweep records the second local check but must respect the remote backoff.
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	observations, err := h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != 1 {
+		t.Fatalf("backoff created another observation: %+v err=%v", observations, err)
+	}
+	h.clock.Advance(domain.ObservationRetryBackoff)
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	observations, err = h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != 2 {
+		t.Fatalf("observations after backoff = %+v err=%v", observations, err)
+	}
+	h.clock.Advance(domain.ObservationRetryBackoff * 2)
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	observations, err = h.store.Tasks().ListUnknownObservations(ctx, task.ID)
+	if err != nil || len(observations) != domain.MaxRemoteUnknownObservations {
+		t.Fatalf("remote budget exceeded: %+v err=%v", observations, err)
+	}
+}

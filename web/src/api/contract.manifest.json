@@ -2126,6 +2126,20 @@
       ]
     },
     {
+      "operation_id": "claimAgentObservations",
+      "method": "POST",
+      "path": "/api/v1/agent/observations/claim",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "claimAgentTask",
       "method": "POST",
       "path": "/api/v1/agent/tasks/claim",
@@ -3182,6 +3196,22 @@
       "method": "PATCH",
       "path": "/api/v1/users/{userId}/scopes",
       "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "reportAgentObservation",
+      "method": "POST",
+      "path": "/api/v1/agent/observations/{observationId}/result",
+      "tag": "operations",
       "deprecated": false,
       "problem_statuses": [
         "400",

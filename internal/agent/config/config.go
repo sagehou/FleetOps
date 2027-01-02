@@ -44,6 +44,8 @@ import (
 const (
 	// DefaultHeartbeatInterval is the fallback heartbeat cadence.
 	DefaultHeartbeatInterval = 5 * time.Minute
+	// DefaultObservationInterval is the fallback read-only observation poll cadence.
+	DefaultObservationInterval = 5 * time.Second
 	// DefaultTaskPollInterval is the fallback long-poll cadence, used when the
 	// optional task_poll_interval_seconds field is absent.
 	DefaultTaskPollInterval = 30 * time.Second
@@ -539,6 +541,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return r.EventInterval
 	case LoopTaskPoll:
 		return r.TaskPollInterval
+	case LoopObservation:
+		return DefaultObservationInterval
 	case LoopHealth:
 		return r.HealthInterval
 	case LoopConfig:
@@ -717,6 +721,9 @@ const LoopEvent = "event"
 // LoopTaskPoll is the independent task long-poll loop.
 const LoopTaskPoll = "task_poll"
 
+// LoopObservation is the independent read-only observation poll loop.
+const LoopObservation = "observation"
+
 // LoopHealth is the independent local health evaluation loop.
 const LoopHealth = "health"
 
@@ -739,6 +746,7 @@ func AllLoops() []string {
 		LoopWatchtower,
 		LoopEvent,
 		LoopTaskPoll,
+		LoopObservation,
 		LoopHealth,
 		LoopConfig,
 		LoopIdentity,

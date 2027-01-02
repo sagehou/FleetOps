@@ -434,6 +434,7 @@ func scanEvidenceItem(row scanRow) (domain.EvidenceItem, error) {
 	item.Approval = decoded.Approval
 	item.AuditChain = decoded.AuditChain
 	item.LogFragment = decoded.LogFragment
+	item.Observation = decoded.Observation
 	return item, nil
 }
 
@@ -850,6 +851,7 @@ type evidenceReference struct {
 	Approval    *domain.ApprovalEvidenceReference
 	AuditChain  *domain.AuditChainPosition
 	LogFragment *domain.LogFragmentReference
+	Observation *domain.ObservationEvidenceReference
 }
 
 // evidenceReferenceDocument renders the item's kind-specific reference for storage.
@@ -913,6 +915,24 @@ func evidenceReferenceDocument(item domain.EvidenceItem) map[string]any {
 			"to":         formatTime(item.LogFragment.To),
 			"line_count": item.LogFragment.LineCount,
 			"digest":     item.LogFragment.Digest,
+		}
+	case item.Observation != nil:
+		findings := make([]map[string]any, 0, len(item.Observation.Findings))
+		for _, finding := range item.Observation.Findings {
+			findings = append(findings, map[string]any{
+				"target_resource_id": finding.TargetResourceID,
+				"kind":               finding.Kind,
+				"found":              finding.Found,
+				"state":              finding.State,
+				"observed_at":        formatTime(finding.ObservedAt),
+			})
+		}
+		return map[string]any{
+			"observation_id": item.Observation.ObservationID,
+			"validator":      item.Observation.Validator,
+			"status":         item.Observation.Status,
+			"observed_at":    formatTime(item.Observation.ObservedAt),
+			"findings":       findings,
 		}
 	default:
 		return map[string]any{}
@@ -1009,6 +1029,45 @@ func decodeEvidenceReference(raw string) (evidenceReference, error) {
 			return evidenceReference{}, corruption(err)
 		}
 		decoded.LogFragment = reference
+	case hasKey(document, "observation_id"):
+		reference := &domain.ObservationEvidenceReference{
+			ObservationID: stringField(document, "observation_id"),
+			Validator:     stringField(document, "validator"),
+			Status:        stringField(document, "status"),
+		}
+		if reference.ObservedAt, err = requiredInstantField(document, "observed_at"); err != nil {
+			return evidenceReference{}, corruption(err)
+		}
+		rawFindings, ok := document["findings"].([]any)
+		if !ok {
+			return evidenceReference{}, corruption(errors.New("observation findings are missing"))
+		}
+		for _, raw := range rawFindings {
+			findingDocument, ok := raw.(map[string]any)
+			if !ok {
+				return evidenceReference{}, corruption(errors.New("observation finding is not an object"))
+			}
+			finding := domain.ObservationFinding{
+				TargetResourceID: stringField(findingDocument, "target_resource_id"),
+				Kind:             stringField(findingDocument, "kind"),
+				Found:            boolField(findingDocument, "found"),
+			}
+			if finding.ObservedAt, err = requiredInstantField(findingDocument, "observed_at"); err != nil {
+				return evidenceReference{}, corruption(err)
+			}
+			if stateDocument, ok := findingDocument["state"].(map[string]any); ok {
+				finding.State = make(map[string]string, len(stateDocument))
+				for key, value := range stateDocument {
+					text, ok := value.(string)
+					if !ok {
+						return evidenceReference{}, corruption(errors.New("observation state value is not a string"))
+					}
+					finding.State[key] = text
+				}
+			}
+			reference.Findings = append(reference.Findings, finding)
+		}
+		decoded.Observation = reference
 	}
 	return decoded, nil
 }

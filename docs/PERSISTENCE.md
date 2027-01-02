@@ -137,6 +137,7 @@ internal/persistence/sqlitestore/migrations/
   grantrevisions/ 0042_grant_revisions.sql
   tasks/         0043_task_step_confirmations.sql
   tasks/         0044_task_reconciliation_idempotency.sql
+  tasks/         0045_unknown_observations.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -209,11 +210,12 @@ never selects a body. The body is retained only for a non-sensitive file and nev
 | 0042 | #290 tracks scope and permission snapshot revisions | #290 |
 | 0043 | #291 stores immutable single-use task step write confirmations | #291 |
 | 0044 | #162 manual Unknown reconciliation idempotency key and unique per-task retry index | #162 |
-| 0045+ | next feature Issue | append in a new directory |
+| 0045 | #162 W04b bounded read-only Unknown observation requests and immutable terminal results | #162 |
+| 0046+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
-#39 appended 0037, #48 appended 0038, #38 appended 0039, #130 appended 0040, #259 appended 0041, #290 appended 0042 and #291 appended 0043, then #162 appended 0044. The global sequence is contiguous
-from 1 to 0044 with no gap-filler files. A build that skipped a number would fail to load, so the
+#39 appended 0037, #48 appended 0038, #38 appended 0039, #130 appended 0040, #259 appended 0041, #290 appended 0042 and #291 appended 0043, then #162 appended 0044 and 0045. The global sequence is contiguous
+from 1 to 0045 with no gap-filler files. A build that skipped a number would fail to load, so the
 branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 ### Grant revisions (Issue #290)

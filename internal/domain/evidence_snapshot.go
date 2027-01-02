@@ -637,6 +637,61 @@ func (r NodeStatusEvidenceReference) Validate() error {
 	return nil
 }
 
+// ObservationEvidenceReference is the frozen reference to one completed Agent read-only
+// observation. It uses the existing resource_snapshot kind so evidence schema storage does not
+// need a new kind while preserving the observed source time and structured fields.
+type ObservationEvidenceReference struct {
+	ObservationID string
+	Validator     string
+	Status        string
+	ObservedAt    Timestamp
+	Findings      []ObservationFinding
+}
+
+// Validate checks the observation reference is bounded and matches a registered validator.
+func (r ObservationEvidenceReference) Validate() error {
+	if strings.TrimSpace(r.ObservationID) == "" || len(r.ObservationID) > 128 {
+		return errors.New("observation evidence requires a bounded observation id")
+	}
+	if !KnownObservationValidator(r.Validator) {
+		return fmt.Errorf("undeclared observation validator %q", r.Validator)
+	}
+	switch r.Status {
+	case ObservationResultObserved, ObservationResultUnavailable, ObservationResultFailed:
+	default:
+		return fmt.Errorf("undeclared observation result status %q", r.Status)
+	}
+	if r.ObservedAt.IsZero() {
+		return errors.New("observation evidence requires an observed instant")
+	}
+	if len(r.Findings) > MaxObservationFindings {
+		return errors.New("observation evidence carries too many findings")
+	}
+	if r.Status == ObservationResultObserved && len(r.Findings) == 0 {
+		return errors.New("observed evidence requires findings")
+	}
+	if r.Status != ObservationResultObserved && len(r.Findings) != 0 {
+		return errors.New("unavailable or failed observation evidence must not carry findings")
+	}
+	for _, finding := range r.Findings {
+		if finding.TargetResourceID == "" || finding.Kind == "" || finding.ObservedAt.IsZero() {
+			return errors.New("observation finding requires target, kind and observed instant")
+		}
+		if finding.ObservedAt.After(r.ObservedAt) {
+			return errors.New("observation finding cannot be observed after the result instant")
+		}
+		if len(finding.State) > MaxObservationStateFields {
+			return errors.New("observation finding carries too many state fields")
+		}
+		for key, value := range finding.State {
+			if key == "" || len(key) > 64 || len(value) > 256 {
+				return errors.New("observation finding state field is out of bounds")
+			}
+		}
+	}
+	return nil
+}
+
 // EvidenceItem is one frozen piece of evidence.
 //
 // Exactly one kind-specific reference is set, chosen by Kind. The item always carries provenance
@@ -679,6 +734,7 @@ type EvidenceItem struct {
 	Approval    *ApprovalEvidenceReference
 	AuditChain  *AuditChainPosition
 	LogFragment *LogFragmentReference
+	Observation *ObservationEvidenceReference
 }
 
 // Validate checks one item before it can join a snapshot.
@@ -770,6 +826,9 @@ func (i EvidenceItem) validateKindReference() error {
 	if (i.LogFragment != nil) != (i.Kind == EvidenceKindLogFragment) {
 		return fmt.Errorf("evidence kind %q must carry exactly its own log fragment reference", i.Kind)
 	}
+	if i.Observation != nil && i.Kind != EvidenceKindResourceSnapshot {
+		return fmt.Errorf("evidence kind %q cannot carry an observation reference", i.Kind)
+	}
 
 	switch {
 	case i.NodeStatus != nil:
@@ -784,6 +843,8 @@ func (i EvidenceItem) validateKindReference() error {
 		return i.AuditChain.Validate()
 	case i.LogFragment != nil:
 		return i.LogFragment.Validate()
+	case i.Observation != nil:
+		return i.Observation.Validate()
 	default:
 		return nil
 	}
@@ -1312,11 +1373,58 @@ func writeItemReference(b *strings.Builder, item EvidenceItem) {
 		b.WriteString(`,"digest":`)
 		writeJSONString(b, item.LogFragment.Digest)
 		b.WriteString("}")
+	case item.Observation != nil:
+		writeObservationReference(b, item.Observation)
 	default:
 		// The bounded kinds without a dedicated reference still encode their identity through
 		// SourceID, so an empty object here is deterministic and complete.
 		b.WriteString("{}")
 	}
+}
+
+func writeObservationReference(b *strings.Builder, observation *ObservationEvidenceReference) {
+	b.WriteString(`{"observation_id":`)
+	writeJSONString(b, observation.ObservationID)
+	b.WriteString(`,"validator":`)
+	writeJSONString(b, observation.Validator)
+	b.WriteString(`,"status":`)
+	writeJSONString(b, observation.Status)
+	b.WriteString(`,"observed_at":`)
+	writeJSONString(b, formatCanonicalInstant(observation.ObservedAt))
+	b.WriteString(`,"findings":[`)
+	findings := append([]ObservationFinding(nil), observation.Findings...)
+	sort.Slice(findings, func(left, right int) bool {
+		return findings[left].TargetResourceID < findings[right].TargetResourceID
+	})
+	for index, finding := range findings {
+		if index > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"target_resource_id":`)
+		writeJSONString(b, finding.TargetResourceID)
+		b.WriteString(`,"kind":`)
+		writeJSONString(b, finding.Kind)
+		b.WriteString(`,"found":`)
+		writeJSONBool(b, finding.Found)
+		b.WriteString(`,"observed_at":`)
+		writeJSONString(b, formatCanonicalInstant(finding.ObservedAt))
+		b.WriteString(`,"state":{`)
+		keys := make([]string, 0, len(finding.State))
+		for key := range finding.State {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for keyIndex, key := range keys {
+			if keyIndex > 0 {
+				b.WriteString(",")
+			}
+			writeJSONString(b, key)
+			b.WriteString(":")
+			writeJSONString(b, finding.State[key])
+		}
+		b.WriteString("}}")
+	}
+	b.WriteString("]}")
 }
 
 // writeEvidenceSubject writes the subject's identities in a fixed order.

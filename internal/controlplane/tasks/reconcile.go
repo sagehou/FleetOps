@@ -315,7 +315,7 @@ func (s *Service) reconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			}
 		}
 		if err := s.recordAuditOutcome(ctx, repos, actor, domain.AuditActionTaskReconciled,
-			outcome, current, nil, detail); err != nil {
+			outcome, current, detail); err != nil {
 			return err
 		}
 		stored = current
@@ -571,6 +571,9 @@ func snapshotScopeMatchesTask(scope []domain.ResourceScope, targets []domain.Res
 // honest implementation of "automatic, bounded, read-only; keep Unknown when it cannot confirm":
 // inventing a conclusion here is exactly how an unknown gets silently turned into failed.
 func (s *Service) SweepUnknownOutcomes(ctx context.Context, now domain.Timestamp) (int, error) {
+	if err := s.store.Tasks().ExpireUnknownObservations(ctx, now); err != nil {
+		return 0, fmt.Errorf("expire unknown observations: %w", err)
+	}
 	tasks, err := s.store.Tasks().UnknownTasks(ctx, SweepBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list unknown tasks: %w", err)
@@ -684,6 +687,10 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 		if err := repos.Tasks().CreateReconciliation(ctx, record); err != nil {
 			return err
 		}
+		observation, err := s.scheduleObservationTx(ctx, repos, current, attempt, now)
+		if err != nil {
+			return err
+		}
 		recorded = true
 		detail := map[string]any{
 			"reconciliation_id":    checkID,
@@ -711,8 +718,15 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 		if evidenceTaskStatus != "" {
 			detail["evidence_task_status"] = evidenceTaskStatus
 		}
+		if observation != nil {
+			detail["observation_id"] = observation.ID
+			detail["observation_validator"] = observation.Validator
+			detail["observation_status"] = observation.Status
+			detail["observation_node_id"] = observation.NodeID
+			detail["observation_agent_id"] = observation.AgentID
+		}
 		return s.recordAuditOutcome(ctx, repos, systemActor(), domain.AuditActionTaskUnknownChecked,
-			contract.AuditOutcomeUnknown, current, nil, detail)
+			contract.AuditOutcomeUnknown, current, detail)
 	})
 	return recorded, err
 }
@@ -723,7 +737,7 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 func (s *Service) recordReconciliationRefusal(ctx context.Context, actor app.Actor, task domain.Task, reason string) {
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		return s.recordAuditOutcome(ctx, repos, actor, domain.AuditActionTaskReconciled,
-			contract.AuditOutcomeDenied, task, nil, map[string]any{
+			contract.AuditOutcomeDenied, task, map[string]any{
 				"decision":    "refused",
 				"reason_code": reason,
 			})

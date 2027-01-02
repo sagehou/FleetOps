@@ -2316,6 +2316,98 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/agent/observations/claim:
+    post:
+      operationId: claimAgentObservations
+      tags: [operations]
+      summary: Claim pending read-only Unknown observation requests
+      description: |
+        Claims up to four pending read-only observation requests bound to this authenticated
+        Agent. Requests are valid only for their fixed binding and validity window and never
+        authorize a host write.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/ObservationClaimRequest'
+      responses:
+        '200':
+          description: Claimed observation requests, possibly empty.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/ObservationClaimResponse'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/observations/{observationId}/result:
+    parameters:
+      - name: observationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: reportAgentObservation
+      tags: [operations]
+      summary: Report a read-only observation result
+      description: |
+        Stores one bounded structured result for a dispatched observation request. The binding
+        fields must match the request, the authenticated Agent must own it, late results after
+        expiry are refused, duplicates of the same terminal content are acknowledged without
+        rewriting, and a different result for a completed request conflicts.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/ObservationResultRequest'
+      responses:
+        '200':
+          description: Observation result acknowledged.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/ObservationResultAck'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/agent/tasks/{taskId}/progress:
     parameters:
       - name: taskId
