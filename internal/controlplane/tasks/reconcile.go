@@ -324,7 +324,7 @@ func (s *Service) ListReconciliations(ctx context.Context, actor app.Actor, task
 	if err := requireRead(actor); err != nil {
 		return nil, err
 	}
-	if actor.Principal.IsAgent() {
+	if !actor.Principal.IsHuman() {
 		return nil, app.NewAuthError(app.AuthCodePermissionDenied, "only a human principal may read reconciliation history")
 	}
 	taskID = strings.TrimSpace(taskID)

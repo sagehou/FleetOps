@@ -3768,6 +3768,8 @@ paths:
             application/json:
               schema:
                 $ref: './components/operations.yaml#/schemas/Task'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
         '401':
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':

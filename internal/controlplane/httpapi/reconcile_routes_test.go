@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,5 +124,39 @@ func TestTaskReconciliationHistoryRouteReturnsRecords(t *testing.T) {
 		response.Items[0].ActorRole == nil || *response.Items[0].ActorRole != "admin" ||
 		response.Items[0].StepUpMethod == nil || *response.Items[0].StepUpMethod != generated.StepUpMethodTOTP {
 		t.Fatalf("history response = %+v err=%v", response, err)
+	}
+}
+
+func TestReconcileTaskRouteMapsConflictsAndValidationErrors(t *testing.T) {
+	service := &reconcileRouteService{err: app.NewAuthError(app.AuthCodeIdempotencyConflict,
+		"the idempotency key was already used for a different reconciliation request")}
+	server, owner := newReconcileRouteServer(t, service)
+	taskID := "11111111-1111-1111-1111-111111111111"
+	do := func(payload string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, testServerURL+"/api/v1/tasks/"+taskID+"/reconciliations", strings.NewReader(payload))
+		request.Host = "fleetops.test"
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", testOrigin)
+		request.Header.Set("X-CSRF-Token", owner.csrf)
+		request.Header.Set("Idempotency-Key", "reconcile-key-1")
+		request.AddCookie(&http.Cookie{Name: "fleetops_session", Value: owner.sessionCookie})
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+		return recorder
+	}
+	body := `{"outcome":"succeeded","evidence_snapshot_id":"evidence-1","note":"checked","step_up_method":"totp"}`
+	conflict := do(body)
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), `"idempotency_conflict"`) ||
+		service.calls != 1 {
+		t.Fatalf("conflict route = %d calls=%d body=%s", conflict.Code, service.calls, conflict.Body.String())
+	}
+	service.err = nil
+	missingBody := do("")
+	if missingBody.Code != http.StatusUnprocessableEntity || service.calls != 1 {
+		t.Fatalf("empty body = %d calls=%d body=%s", missingBody.Code, service.calls, missingBody.Body.String())
+	}
+	unknownField := do(`{"outcome":"succeeded","evidence_snapshot_id":"evidence-1","note":"checked","step_up_method":"totp","extra":true}`)
+	if unknownField.Code != http.StatusUnprocessableEntity || service.calls != 1 {
+		t.Fatalf("unknown field = %d calls=%d body=%s", unknownField.Code, service.calls, unknownField.Body.String())
 	}
 }

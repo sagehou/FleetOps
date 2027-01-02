@@ -3138,6 +3138,7 @@
       "tag": "operations",
       "deprecated": false,
       "problem_statuses": [
+        "400",
         "401",
         "403",
         "404",

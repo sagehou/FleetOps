@@ -1106,7 +1106,6 @@ schemas:
     properties:
       items:
         type: array
-        maxItems: 200
         items:
           $ref: '#/schemas/ReconciliationRecord'
 

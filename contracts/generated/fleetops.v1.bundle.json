@@ -5981,6 +5981,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -14668,7 +14671,6 @@
         "properties": {
           "items": {
             "type": "array",
-            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/ReconciliationRecord"
             }
