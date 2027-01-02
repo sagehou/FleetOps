@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
@@ -192,6 +192,107 @@ describe('TasksPage', () => {
     await userEvent.type(await screen.findByLabelText('Evidence snapshot'), 'snapshot-1')
     await userEvent.type(screen.getByLabelText('Reason'), 'checked')
     await userEvent.click(screen.getByRole('button', { name: 'Record decision' }))
-    expect(await screen.findByText(/already used|idempotency/i)).toBeInTheDocument()
+    const form = screen.getByRole('button', { name: 'Record decision' }).closest('form')
+    if (form === null) throw new Error('missing reconciliation form')
+    const alert = await within(form).findByRole('alert')
+    expect(alert).toHaveTextContent('This request was already submitted with different content.')
+    expect(alert).not.toHaveTextContent('Conflict')
+  })
+
+  it('reuses the idempotency key on retry and resets it when fields change', async () => {
+    const keys: string[] = []
+    let attempts = 0
+    const client = createMockApiClient({
+      GET: {
+        '/tasks': () => ({
+          items: [makeTask({ id: 'task-u', status: 'unknown', risk: 'high' })],
+          page_info: {},
+        }),
+        '/tasks/task-u/reconciliations': () => ({ items: [] }),
+      },
+      POST: {
+        '/tasks/task-u/reconciliations': ({ options }) => {
+          attempts += 1
+          keys.push(options?.idempotencyKey ?? '')
+          if (attempts === 1) throw new ApiError(503, problem('dependency_unavailable', 503))
+          return makeTask({ id: 'task-u', status: 'succeeded', risk: 'high' })
+        },
+      },
+    })
+    renderWithProviders(<TasksPage />, { client })
+    const submit = await screen.findByRole('button', { name: 'Record decision' })
+    expect(submit).toBeDisabled()
+    await userEvent.type(screen.getByLabelText('Evidence snapshot'), 'snapshot-1')
+    await userEvent.type(screen.getByLabelText('Reason'), 'checked')
+    expect(submit).toBeEnabled()
+    await userEvent.click(submit)
+    const form = submit.closest('form')
+    if (form === null) throw new Error('missing reconciliation form')
+    await within(form).findByRole('alert')
+    await userEvent.click(submit)
+    await screen.findByText('Decision recorded.')
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBe(keys[1])
+    expect(keys[0]?.length).toBeGreaterThanOrEqual(8)
+  })
+
+  it('resets the manual form when switching between unknown tasks and hides it for non-unknown tasks', async () => {
+    const client = createMockApiClient({
+      GET: {
+        '/tasks': () => ({
+          items: [
+            makeTask({ id: 'task-a', status: 'unknown', risk: 'high' }),
+            makeTask({ id: 'task-b', status: 'unknown', risk: 'high' }),
+            makeTask({ id: 'task-ok', status: 'succeeded', risk: 'low' }),
+          ],
+          page_info: {},
+        }),
+        '/tasks/task-a/reconciliations': () => ({ items: [] }),
+        '/tasks/task-b/reconciliations': () => ({ items: [] }),
+        '/tasks/task-ok/reconciliations': () => ({ items: [] }),
+      },
+    })
+    renderWithProviders(<TasksPage />, { client })
+    await userEvent.type(await screen.findByLabelText('Evidence snapshot'), 'snapshot-a')
+    await userEvent.type(screen.getByLabelText('Reason'), 'checked a')
+    await userEvent.click(screen.getByRole('button', { name: 'systemd.restart task-b' }))
+    expect(await screen.findByLabelText('Evidence snapshot')).toHaveValue('')
+    expect(screen.getByLabelText('Reason')).toHaveValue('')
+    await userEvent.click(screen.getByRole('button', { name: 'systemd.restart task-ok' }))
+    expect(screen.queryByRole('button', { name: 'Record decision' })).not.toBeInTheDocument()
+  })
+
+  it('resets the idempotency key when the request content changes after a failure', async () => {
+    const keys: string[] = []
+    let attempts = 0
+    const client = createMockApiClient({
+      GET: {
+        '/tasks': () => ({
+          items: [makeTask({ id: 'task-u', status: 'unknown', risk: 'high' })],
+          page_info: {},
+        }),
+        '/tasks/task-u/reconciliations': () => ({ items: [] }),
+      },
+      POST: {
+        '/tasks/task-u/reconciliations': ({ options }) => {
+          attempts += 1
+          keys.push(options?.idempotencyKey ?? '')
+          if (attempts === 1) throw new ApiError(503, problem('dependency_unavailable', 503))
+          return makeTask({ id: 'task-u', status: 'succeeded', risk: 'high' })
+        },
+      },
+    })
+    renderWithProviders(<TasksPage />, { client })
+    await userEvent.type(await screen.findByLabelText('Evidence snapshot'), 'snapshot-1')
+    await userEvent.type(screen.getByLabelText('Reason'), 'checked')
+    await userEvent.click(screen.getByRole('button', { name: 'Record decision' }))
+    const form = screen.getByRole('button', { name: 'Record decision' }).closest('form')
+    if (form === null) throw new Error('missing reconciliation form')
+    await within(form).findByRole('alert')
+    await userEvent.type(screen.getByLabelText('Reason'), ' again')
+    await userEvent.click(screen.getByRole('button', { name: 'Record decision' }))
+    await screen.findByText('Decision recorded.')
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).not.toBe(keys[1])
   })
 })

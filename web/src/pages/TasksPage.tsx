@@ -7,8 +7,9 @@
 
 import { useCallback, useState } from 'react'
 
-import type { ApiError } from '../api/client'
+import type { ApiClient, ApiError } from '../api/client'
 import { useApiClient } from '../api/context'
+import { newIdempotencyKey } from '../api/idempotency'
 import { listTaskReconciliations, listTasks, reconcileTask } from '../api/resources'
 import type {
   ReconciliationOutcome,
@@ -35,6 +36,7 @@ export function TasksPage() {
   const client = useApiClient()
   const now = useNow()
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [recordedTaskId, setRecordedTaskId] = useState<string | null>(null)
 
   const [unknownOnly, setUnknownOnly] = useState(false)
   const [cursors, setCursors] = useState<string[]>([])
@@ -47,28 +49,11 @@ export function TasksPage() {
   const tasks = useApiQuery(loadTasks)
   const items = tasks.state.status === 'ready' ? tasks.state.data.items : []
   const activeTask: Task | undefined = items.find((item) => item.id === selectedId) ?? items[0]
-  const historyTaskId = activeTask?.id
-  const loadHistory = useCallback(
-    (signal: AbortSignal) =>
-      historyTaskId === undefined
-        ? Promise.resolve({ items: [] })
-        : listTaskReconciliations(client, historyTaskId, signal),
-    [client, historyTaskId],
-  )
-  const history = useApiQuery(loadHistory)
-
-  const [outcome, setOutcome] = useState<ReconciliationOutcome>('succeeded')
-  const [evidenceId, setEvidenceId] = useState('')
-  const [note, setNote] = useState('')
-  const [stepUpMethod, setStepUpMethod] = useState<StepUpMethod>('totp')
-  const [idempotencyKey, setIdempotencyKey] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState<ApiError | undefined>(undefined)
-  const [submitted, setSubmitted] = useState(false)
 
   const next = tasks.state.status === 'ready' ? tasks.state.data.page_info.next_cursor : undefined
   const changePage = (history: string[]): void => {
     setSelectedId(null)
+    setRecordedTaskId(null)
     setCursors(history)
     tasks.reload()
   }
@@ -88,6 +73,7 @@ export function TasksPage() {
             aria-label={`${task.type} ${task.id}`}
             onClick={() => {
               setSelectedId(task.id)
+              setRecordedTaskId(null)
             }}
           >
             {task.type}
@@ -122,39 +108,6 @@ export function TasksPage() {
       render: (task) => <RelativeTime value={task.updated_at} now={now} />,
     },
   ]
-
-  const resetIdempotency = (): void => {
-    setIdempotencyKey('')
-    setSubmitError(undefined)
-    setSubmitted(false)
-  }
-  const submitReconciliation = async (): Promise<void> => {
-    if (activeTask === undefined || submitting) return
-    const key = idempotencyKey === '' ? `web-${crypto.randomUUID()}` : idempotencyKey
-    setIdempotencyKey(key)
-    setSubmitting(true)
-    setSubmitError(undefined)
-    setSubmitted(false)
-    const request: ReconciliationRequest = {
-      outcome,
-      evidence_snapshot_id: evidenceId.trim(),
-      note: note.trim(),
-      step_up_method: stepUpMethod,
-    }
-    try {
-      await reconcileTask(client, activeTask.id, request, key)
-      setSubmitted(true)
-      setEvidenceId('')
-      setNote('')
-      setIdempotencyKey('')
-      history.reload()
-      tasks.reload()
-    } catch (error) {
-      setSubmitError(toApiError(error))
-    } finally {
-      setSubmitting(false)
-    }
-  }
 
   return (
     <Page
@@ -220,6 +173,7 @@ export function TasksPage() {
               selectedRowKey={activeTask?.id}
               onRowClick={(task) => {
                 setSelectedId(task.id)
+                setRecordedTaskId(null)
               }}
             />
           </section>
@@ -271,175 +225,242 @@ export function TasksPage() {
                 </div>
               </dl>
 
-              <section className="task-history" aria-labelledby="task-history-title">
-                <div className="section-header">
-                  <h3 id="task-history-title" className="panel__title">
-                    {t('tasks.reconciliations.title')}
-                  </h3>
-                  <button
-                    type="button"
-                    className="button button--secondary button--small"
-                    onClick={history.reload}
-                  >
-                    {t('common.refresh')}
-                  </button>
-                </div>
-                {history.state.status === 'loading' ? (
-                  <LoadingState label={t('common.loading')} />
-                ) : null}
-                {history.state.status === 'error' ? (
-                  <QueryError error={history.state.error} onRetry={history.reload} />
-                ) : null}
-                {history.state.status === 'ready' && history.state.data.items.length === 0 ? (
-                  <p className="text-muted">{t('tasks.reconciliations.empty')}</p>
-                ) : null}
-                {history.state.status === 'ready' && history.state.data.items.length > 0 ? (
-                  <ol className="task-history__list">
-                    {history.state.data.items.map((record) => (
-                      <li key={record.id} className="task-history__item">
-                        <dl className="details">
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.sequence')}</dt>
-                            <dd>{record.sequence}</dd>
-                          </div>
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.decision')}</dt>
-                            <dd>{record.decision}</dd>
-                          </div>
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.status')}</dt>
-                            <dd>
-                              {record.from_status} → {record.to_status}
-                            </dd>
-                          </div>
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.evidence')}</dt>
-                            <dd className="mono">{record.evidence_snapshot_id || '—'}</dd>
-                          </div>
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.reason')}</dt>
-                            <dd>{record.reason}</dd>
-                          </div>
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.actor')}</dt>
-                            <dd>
-                              {record.actor_kind}:{record.actor_id}
-                            </dd>
-                          </div>
-                          {record.correction ? (
-                            <div className="details__row">
-                              <dt>{t('tasks.reconciliations.correction')}</dt>
-                              <dd className="mono">{record.supersedes ?? '—'}</dd>
-                            </div>
-                          ) : null}
-                          <div className="details__row">
-                            <dt>{t('tasks.reconciliations.createdAt')}</dt>
-                            <dd>
-                              <Timestamp value={record.created_at} />
-                            </dd>
-                          </div>
-                        </dl>
-                      </li>
-                    ))}
-                  </ol>
-                ) : null}
-              </section>
-
-              {activeTask.status === 'unknown' ? (
-                <section className="task-reconcile" aria-labelledby="task-reconcile-title">
-                  <h3 id="task-reconcile-title" className="panel__title">
-                    {t('tasks.reconciliations.manualTitle')}
-                  </h3>
-                  <p className="text-muted text-small">{t('tasks.reconciliations.manualHint')}</p>
-                  <form
-                    className="form"
-                    onSubmit={(event) => {
-                      event.preventDefault()
-                      void submitReconciliation()
-                    }}
-                  >
-                    <label>
-                      {t('tasks.reconciliations.outcome')}
-                      <select
-                        value={outcome}
-                        onChange={(event) => {
-                          setOutcome(event.target.value as ReconciliationOutcome)
-                          resetIdempotency()
-                        }}
-                      >
-                        <option value="succeeded">
-                          {t('tasks.reconciliations.outcomes.succeeded')}
-                        </option>
-                        <option value="failed">{t('tasks.reconciliations.outcomes.failed')}</option>
-                        <option value="partially_succeeded">
-                          {t('tasks.reconciliations.outcomes.partiallySucceeded')}
-                        </option>
-                        <option value="cancelled">
-                          {t('tasks.reconciliations.outcomes.cancelled')}
-                        </option>
-                        <option value="unknown">
-                          {t('tasks.reconciliations.outcomes.unknown')}
-                        </option>
-                      </select>
-                    </label>
-                    <label>
-                      {t('tasks.reconciliations.evidence')}
-                      <input
-                        value={evidenceId}
-                        onChange={(event) => {
-                          setEvidenceId(event.target.value)
-                          resetIdempotency()
-                        }}
-                        required
-                      />
-                    </label>
-                    <label>
-                      {t('tasks.reconciliations.note')}
-                      <textarea
-                        value={note}
-                        onChange={(event) => {
-                          setNote(event.target.value)
-                          resetIdempotency()
-                        }}
-                        required
-                        maxLength={512}
-                      />
-                    </label>
-                    <label>
-                      {t('tasks.reconciliations.stepUpMethod')}
-                      <select
-                        value={stepUpMethod}
-                        onChange={(event) => {
-                          setStepUpMethod(event.target.value as StepUpMethod)
-                          resetIdempotency()
-                        }}
-                      >
-                        <option value="totp">{t('tasks.reconciliations.methods.totp')}</option>
-                        <option value="recovery_code">
-                          {t('tasks.reconciliations.methods.recoveryCode')}
-                        </option>
-                      </select>
-                    </label>
-                    <button
-                      type="submit"
-                      className="button button--primary"
-                      disabled={submitting || evidenceId.trim() === '' || note.trim() === ''}
-                    >
-                      {submitting
-                        ? t('tasks.reconciliations.submitting')
-                        : t('tasks.reconciliations.submit')}
-                    </button>
-                    {submitError === undefined ? null : (
-                      <ErrorMessage code={submitError.code} requestId={submitError.requestId} />
-                    )}
-                    {submitted ? <p role="status">{t('tasks.reconciliations.submitted')}</p> : null}
-                  </form>
-                </section>
+              {recordedTaskId === activeTask.id ? (
+                <p role="status" className="notice notice--success">
+                  {t('tasks.reconciliations.submitted')}
+                </p>
               ) : null}
+              <TaskReconciliationPanel
+                key={activeTask.id}
+                task={activeTask}
+                client={client}
+                onTaskChanged={() => {
+                  setRecordedTaskId(activeTask.id)
+                  tasks.reload()
+                }}
+              />
             </aside>
           )}
         </div>
       ) : null}
     </Page>
+  )
+}
+
+interface TaskReconciliationPanelProps {
+  readonly task: Task
+  readonly client: ApiClient
+  readonly onTaskChanged: () => void
+}
+
+/** History and manual decision form for one selected task; keyed by task id to reset state. */
+function TaskReconciliationPanel({ task, client, onTaskChanged }: TaskReconciliationPanelProps) {
+  const t = useTranslation()
+  const loadHistory = useCallback(
+    (signal: AbortSignal) => listTaskReconciliations(client, task.id, signal),
+    [client, task.id],
+  )
+  const history = useApiQuery(loadHistory)
+
+  const [outcome, setOutcome] = useState<ReconciliationOutcome>('succeeded')
+  const [evidenceId, setEvidenceId] = useState('')
+  const [note, setNote] = useState('')
+  const [stepUpMethod, setStepUpMethod] = useState<StepUpMethod>('totp')
+  const [idempotencyKey, setIdempotencyKey] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<ApiError | undefined>(undefined)
+
+  const resetIdempotency = (): void => {
+    setIdempotencyKey('')
+    setSubmitError(undefined)
+  }
+
+  const submitReconciliation = async (): Promise<void> => {
+    if (task.status !== 'unknown' || submitting) return
+    setSubmitting(true)
+    setSubmitError(undefined)
+    try {
+      const key = idempotencyKey === '' ? newIdempotencyKey() : idempotencyKey
+      setIdempotencyKey(key)
+      const request: ReconciliationRequest = {
+        outcome,
+        evidence_snapshot_id: evidenceId.trim(),
+        note: note.trim(),
+        step_up_method: stepUpMethod,
+      }
+      await reconcileTask(client, task.id, request, key)
+      setEvidenceId('')
+      setNote('')
+      setIdempotencyKey('')
+      history.reload()
+      onTaskChanged()
+    } catch (error) {
+      setSubmitError(toApiError(error))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <>
+      <section className="task-history" aria-labelledby="task-history-title">
+        <div className="section-header">
+          <h3 id="task-history-title" className="panel__title">
+            {t('tasks.reconciliations.title')}
+          </h3>
+          <button
+            type="button"
+            className="button button--secondary button--small"
+            aria-label={t('tasks.reconciliations.refreshHistory')}
+            onClick={history.reload}
+          >
+            {t('common.refresh')}
+          </button>
+        </div>
+        {history.state.status === 'loading' ? <LoadingState label={t('common.loading')} /> : null}
+        {history.state.status === 'error' ? (
+          <QueryError error={history.state.error} onRetry={history.reload} />
+        ) : null}
+        {history.state.status === 'ready' && history.state.data.items.length === 0 ? (
+          <p className="text-muted">{t('tasks.reconciliations.empty')}</p>
+        ) : null}
+        {history.state.status === 'ready' && history.state.data.items.length > 0 ? (
+          <ol className="task-history__list">
+            {history.state.data.items.map((record) => (
+              <li key={record.id} className="task-history__item">
+                <dl className="details">
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.sequence')}</dt>
+                    <dd>{record.sequence}</dd>
+                  </div>
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.decision')}</dt>
+                    <dd>{record.decision}</dd>
+                  </div>
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.status')}</dt>
+                    <dd>
+                      {record.from_status} → {record.to_status}
+                    </dd>
+                  </div>
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.evidence')}</dt>
+                    <dd className="mono">{record.evidence_snapshot_id || '—'}</dd>
+                  </div>
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.reason')}</dt>
+                    <dd>{record.reason}</dd>
+                  </div>
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.actor')}</dt>
+                    <dd>
+                      {record.actor_kind}:{record.actor_id}
+                    </dd>
+                  </div>
+                  {record.correction ? (
+                    <div className="details__row">
+                      <dt>{t('tasks.reconciliations.correction')}</dt>
+                      <dd className="mono">{record.supersedes ?? '—'}</dd>
+                    </div>
+                  ) : null}
+                  <div className="details__row">
+                    <dt>{t('tasks.reconciliations.createdAt')}</dt>
+                    <dd>
+                      <Timestamp value={record.created_at} />
+                    </dd>
+                  </div>
+                </dl>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </section>
+
+      {task.status === 'unknown' ? (
+        <section className="task-reconcile" aria-labelledby="task-reconcile-title">
+          <h3 id="task-reconcile-title" className="panel__title">
+            {t('tasks.reconciliations.manualTitle')}
+          </h3>
+          <p className="text-muted text-small">{t('tasks.reconciliations.manualHint')}</p>
+          <form
+            className="form task-reconcile__form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitReconciliation()
+            }}
+          >
+            <label>
+              {t('tasks.reconciliations.outcome')}
+              <select
+                value={outcome}
+                onChange={(event) => {
+                  setOutcome(event.target.value as ReconciliationOutcome)
+                  resetIdempotency()
+                }}
+              >
+                <option value="succeeded">{t('tasks.reconciliations.outcomes.succeeded')}</option>
+                <option value="failed">{t('tasks.reconciliations.outcomes.failed')}</option>
+                <option value="partially_succeeded">
+                  {t('tasks.reconciliations.outcomes.partiallySucceeded')}
+                </option>
+                <option value="cancelled">{t('tasks.reconciliations.outcomes.cancelled')}</option>
+                <option value="unknown">{t('tasks.reconciliations.outcomes.unknown')}</option>
+              </select>
+            </label>
+            <label>
+              {t('tasks.reconciliations.evidence')}
+              <input
+                value={evidenceId}
+                maxLength={128}
+                onChange={(event) => {
+                  setEvidenceId(event.target.value)
+                  resetIdempotency()
+                }}
+                required
+              />
+            </label>
+            <label>
+              {t('tasks.reconciliations.note')}
+              <textarea
+                value={note}
+                onChange={(event) => {
+                  setNote(event.target.value)
+                  resetIdempotency()
+                }}
+                required
+                maxLength={512}
+              />
+            </label>
+            <label>
+              {t('tasks.reconciliations.stepUpMethod')}
+              <select
+                value={stepUpMethod}
+                onChange={(event) => {
+                  setStepUpMethod(event.target.value as StepUpMethod)
+                  resetIdempotency()
+                }}
+              >
+                <option value="totp">{t('tasks.reconciliations.methods.totp')}</option>
+                <option value="recovery_code">
+                  {t('tasks.reconciliations.methods.recoveryCode')}
+                </option>
+              </select>
+            </label>
+            <button
+              type="submit"
+              className="button button--primary"
+              disabled={submitting || evidenceId.trim() === '' || note.trim() === ''}
+            >
+              {submitting
+                ? t('tasks.reconciliations.submitting')
+                : t('tasks.reconciliations.submit')}
+            </button>
+            {submitError === undefined ? null : (
+              <ErrorMessage code={submitError.code} requestId={submitError.requestId} />
+            )}
+          </form>
+        </section>
+      ) : null}
+    </>
   )
 }

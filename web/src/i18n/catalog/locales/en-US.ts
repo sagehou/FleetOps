@@ -468,6 +468,7 @@ export const messages = {
     },
     reconciliations: {
       title: 'Reconciliation history',
+      refreshHistory: 'Refresh reconciliation history',
       empty: 'No reconciliation records yet.',
       sequence: 'Sequence',
       decision: 'Decision',

@@ -461,6 +461,7 @@ export const messages = {
     },
     reconciliations: {
       title: '核对历史',
+      refreshHistory: '刷新核对历史',
       empty: '暂无核对记录。',
       sequence: '序号',
       decision: '决定',

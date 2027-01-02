@@ -474,6 +474,7 @@ export interface Messages {
     }
     readonly reconciliations: {
       readonly title: string
+      readonly refreshHistory: string
       readonly empty: string
       readonly sequence: string
       readonly decision: string

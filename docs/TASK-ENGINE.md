@@ -945,3 +945,10 @@ back the change and its audit records before task notifications are sent.
 Capability replacement records the same correlation ID and the Agent grant
 versions. Those versions identify the permission and scope snapshot. They
 can be equal when the capability change removes no permission rows.
+
+### Web reconciliation presentation (#162 W04c slice)
+
+The Web Tasks inspector reads the same reconciliation history route, shows automatic and manual
+records with evidence/reason/actor/correction metadata, and offers a manual decision form for an
+Unknown task using the current verified MFA method and an idempotency key retained across retries
+and reset when the form changes or the selected task changes.
