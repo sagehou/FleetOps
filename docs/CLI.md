@@ -15,6 +15,8 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl node get <nodeId>` | `GET /api/v1/nodes/{nodeId}` | `Node` |
 | `fleetopsctl node metrics <nodeId>` | `GET /api/v1/nodes/{nodeId}/metrics` | `NodeMetricList` (one page; `page_info` preserved) |
 | `fleetopsctl collection-policy get <nodeId>` | `GET /api/v1/nodes/{nodeId}/collection-policy` | `EffectiveCollectionPolicy` |
+| `fleetopsctl tasks reconciliations <taskId>` | `GET /api/v1/tasks/{taskId}/reconciliations` | `ReconciliationList` |
+| `fleetopsctl tasks reconcile --outcome O --evidence ID --note TEXT --step-up-method M --idempotency-key K <taskId>` | `POST /api/v1/tasks/{taskId}/reconciliations` | `Task` + `Idempotency-Replayed` semantics |
 | `fleetopsctl login` | `GET /api/v1/auth/session` (session verification) | `AuthSession` |
 | `fleetopsctl logout` | — local credential removal | — |
 | `fleetopsctl status` | — reported local state | — |
@@ -228,6 +230,11 @@ printf '%s' "$SESSION_COOKIE" | fleetopsctl login --server https://fleetops.exam
 fleetopsctl nodes list --output json
 fleetopsctl logout
 ```
+
+Mutating commands such as `tasks reconcile` require the stored browser session created by
+`fleetopsctl login`, including its CSRF token; `FLEETOPS_SESSION` is read-only and is refused
+locally before any request is sent. The manual reconciliation command sends the caller's
+`--idempotency-key` unchanged (8–128 characters) and never invents or retries a key.
 
 A command run without any credential sends no cookie and reports the server's `401` as
 `unauthenticated` (exit `4`). That is deliberate: `health` and `ready` are public operations, and

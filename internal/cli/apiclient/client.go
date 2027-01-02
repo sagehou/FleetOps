@@ -11,6 +11,7 @@
 package apiclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -272,7 +273,16 @@ func (c *Client) buildURL(escapedPath string, query url.Values) string {
 
 // do performs one request and returns the status and a bounded body copy.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values) (int, http.Header, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.buildURL(path, query), http.NoBody)
+	return c.doWithBody(ctx, method, path, query, nil, nil)
+}
+
+func (c *Client) doWithBody(ctx context.Context, method, path string, query url.Values,
+	payload []byte, headers http.Header) (int, http.Header, []byte, error) {
+	var requestBody io.Reader = http.NoBody
+	if payload != nil {
+		requestBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.buildURL(path, query), requestBody)
 	if err != nil {
 		return 0, nil, nil, &Error{
 			Kind:  KindTransport,
@@ -283,8 +293,16 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values) 
 
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.language != "" {
 		req.Header.Set("Accept-Language", c.language)
+	}
+	for name, values := range headers {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
 	}
 	if c.auth != nil {
 		// Any credential failure aborts before the request is sent: an unauthenticated call
@@ -685,6 +703,68 @@ func (c *Client) Session(ctx context.Context) (generated.AuthSession, error) {
 		return session, err
 	}
 	return session, nil
+}
+
+// ListReconciliations reads the append-only reconciliation history for one task.
+func (c *Client) ListReconciliations(ctx context.Context, taskID string) (generated.ReconciliationList, error) {
+	var list generated.ReconciliationList
+	path, err := resourcePath("/api/v1/tasks/", taskID, "taskId")
+	if err != nil {
+		return list, err
+	}
+	path += "/reconciliations"
+	if err := c.getJSON(ctx, path, nil, &list); err != nil {
+		return list, err
+	}
+	return list, nil
+}
+
+// ReconcileTask submits one manual evidence-backed decision for an Unknown task.
+//
+// The idempotency key is caller-controlled so a retried command can replay the recorded
+// decision; the client never invents or retries a key on its own.
+func (c *Client) ReconcileTask(ctx context.Context, taskID string, request generated.ReconciliationRequest,
+	idempotencyKey string) (generated.Task, error) {
+	var task generated.Task
+	path, err := resourcePath("/api/v1/tasks/", taskID, "taskId")
+	if err != nil {
+		return task, err
+	}
+	path += "/reconciliations"
+	key := strings.TrimSpace(idempotencyKey)
+	if len(key) < 8 || len(key) > 128 {
+		return task, &Error{
+			Kind:   KindAPI,
+			Code:   generated.ErrorCodeValidationFailed,
+			Detail: "idempotency key must be between 8 and 128 characters",
+			InvalidParams: []generated.InvalidParam{{
+				Name: "Idempotency-Key", Code: "out_of_range", Expected: ptr("8..128"),
+			}},
+		}
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return task, err
+	}
+	headers := http.Header{}
+	headers.Set("Idempotency-Key", key)
+	status, header, body, err := c.doWithBody(ctx, http.MethodPost, path, nil, payload, headers)
+	if err != nil {
+		return task, err
+	}
+	if status < 200 || status > 299 {
+		return task, decodeProblem(status, header, body)
+	}
+	if err := json.Unmarshal(body, &task); err != nil {
+		return task, &Error{
+			Kind:   KindAPI,
+			Code:   generated.ErrorCodeInternalError,
+			Status: status,
+			Detail: "response is not valid JSON for the contract",
+			cause:  err,
+		}
+	}
+	return task, nil
 }
 
 // Profile reads the caller's profile.

@@ -151,6 +151,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.runHealth(ctx, global, commandArgs)
 	case "nodes":
 		return a.runNodes(ctx, global, commandArgs)
+	case "tasks":
+		return a.runTasks(ctx, global, commandArgs)
 	case "node":
 		return a.runNode(ctx, global, commandArgs)
 	case "collection-policy":
