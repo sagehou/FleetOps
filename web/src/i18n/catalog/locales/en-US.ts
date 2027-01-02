@@ -466,6 +466,38 @@ export const messages = {
       unknownBody:
         'A side effect may have occurred. Reconcile actual state before retrying this task.',
     },
+    reconciliations: {
+      title: 'Reconciliation history',
+      empty: 'No reconciliation records yet.',
+      sequence: 'Sequence',
+      decision: 'Decision',
+      status: 'Status',
+      evidence: 'Evidence snapshot',
+      reason: 'Reason',
+      actor: 'Actor',
+      correction: 'Corrects record',
+      createdAt: 'Created',
+      manualTitle: 'Record a manual decision',
+      manualHint:
+        'Cite a frozen evidence snapshot and re-verify MFA for this decision. A retry reuses the same idempotency key.',
+      outcome: 'Outcome',
+      note: 'Reason',
+      stepUpMethod: 'MFA method',
+      submit: 'Record decision',
+      submitting: 'Recording…',
+      submitted: 'Decision recorded.',
+      outcomes: {
+        succeeded: 'Confirmed applied (succeeded)',
+        failed: 'Confirmed not applied (failed)',
+        partiallySucceeded: 'Partially applied',
+        cancelled: 'Confirmed cancelled',
+        unknown: 'Cannot confirm (keep unknown)',
+      },
+      methods: {
+        totp: 'Authenticator code (TOTP)',
+        recoveryCode: 'Recovery code',
+      },
+    },
     risk: {
       low: 'Low',
       medium: 'Medium',

@@ -29,6 +29,8 @@ describe('TasksPage', () => {
           ],
           page_info: {},
         }),
+        '/tasks/task-1/reconciliations': () => ({ items: [] }),
+        '/tasks/task-2/reconciliations': () => ({ items: [] }),
       },
     })
 
@@ -64,6 +66,9 @@ describe('TasksPage', () => {
             page_info: id === 'third' ? {} : { has_more: true, next_cursor: next },
           }
         },
+        '/tasks/first/reconciliations': () => ({ items: [] }),
+        '/tasks/second%2B%2F/reconciliations': () => ({ items: [] }),
+        '/tasks/third/reconciliations': () => ({ items: [] }),
       },
     })
     renderWithProviders(<TasksPage />, { client })
@@ -90,6 +95,7 @@ describe('TasksPage', () => {
             page_info: { has_more: true, next_cursor: 'next' },
           }
         },
+        '/tasks/previous-task/reconciliations': () => ({ items: [] }),
       },
     })
     renderWithProviders(<TasksPage />, { client })
@@ -109,5 +115,83 @@ describe('TasksPage', () => {
 
     renderWithProviders(<TasksPage />, { client })
     expect(await screen.findByText('No tasks have run yet.')).toBeInTheDocument()
+  })
+
+  it('shows reconciliation history and submits an evidence-backed manual decision', async () => {
+    const record = {
+      id: 'recon-1',
+      task_id: 'task-u',
+      sequence: 1,
+      kind: 'automatic' as const,
+      decision: 'unresolved' as const,
+      from_status: 'unknown' as const,
+      to_status: 'unknown' as const,
+      attempt: 1,
+      evidence_snapshot_id: 'snapshot-1',
+      reason: 'automatic_evidence_inconclusive',
+      actor_kind: 'service' as const,
+      actor_id: 'task_engine',
+      correction: false,
+      created_at: new Date().toISOString(),
+    }
+    let historyCalls = 0
+    const client = createMockApiClient({
+      GET: {
+        '/tasks': () => ({
+          items: [makeTask({ id: 'task-u', status: 'unknown', risk: 'high' })],
+          page_info: {},
+        }),
+        '/tasks/task-u/reconciliations': () => {
+          historyCalls += 1
+          return { items: [record] }
+        },
+      },
+      POST: {
+        '/tasks/task-u/reconciliations': () =>
+          makeTask({ id: 'task-u', status: 'succeeded', risk: 'high' }),
+      },
+    })
+    renderWithProviders(<TasksPage />, { client })
+    expect(await screen.findByText('Reconciliation history')).toBeInTheDocument()
+    expect(await screen.findByText('automatic_evidence_inconclusive')).toBeInTheDocument()
+    expect(screen.getByText('snapshot-1')).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Outcome'), 'succeeded')
+    await userEvent.type(screen.getByLabelText('Evidence snapshot'), 'snapshot-2')
+    await userEvent.type(screen.getByLabelText('Reason'), 'checked the host receipt')
+    await userEvent.selectOptions(screen.getByLabelText('MFA method'), 'totp')
+    await userEvent.click(screen.getByRole('button', { name: 'Record decision' }))
+    expect(await screen.findByText('Decision recorded.')).toBeInTheDocument()
+    const post = client.calls.find((call) => call.method === 'POST')
+    expect(post?.path).toBe('/tasks/task-u/reconciliations')
+    expect(post?.body).toEqual({
+      outcome: 'succeeded',
+      evidence_snapshot_id: 'snapshot-2',
+      note: 'checked the host receipt',
+      step_up_method: 'totp',
+    })
+    expect(post?.options?.idempotencyKey?.length).toBeGreaterThanOrEqual(8)
+    expect(historyCalls).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows the translated error when a manual decision is refused', async () => {
+    const client = createMockApiClient({
+      GET: {
+        '/tasks': () => ({
+          items: [makeTask({ id: 'task-u', status: 'unknown', risk: 'high' })],
+          page_info: {},
+        }),
+        '/tasks/task-u/reconciliations': () => ({ items: [] }),
+      },
+      POST: {
+        '/tasks/task-u/reconciliations': () => {
+          throw new ApiError(409, problem('idempotency_conflict', 409))
+        },
+      },
+    })
+    renderWithProviders(<TasksPage />, { client })
+    await userEvent.type(await screen.findByLabelText('Evidence snapshot'), 'snapshot-1')
+    await userEvent.type(screen.getByLabelText('Reason'), 'checked')
+    await userEvent.click(screen.getByRole('button', { name: 'Record decision' }))
+    expect(await screen.findByText(/already used|idempotency/i)).toBeInTheDocument()
   })
 })
